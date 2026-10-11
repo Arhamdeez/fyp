@@ -2,12 +2,18 @@ import 'package:flutter/material.dart';
 
 import '../../api/momentum_api.dart';
 import '../../dashboard/vehicle_insights.dart';
+import '../../features/vehicle/domain/entities/vehicle.dart';
 import '../../live/location_store.dart';
 import '../../live/obd_live_store.dart';
 import '../../motion/app_motion.dart';
+import '../../routes/stores/corridor_store.dart';
+import '../../screens/route_weather_screen.dart';
 import '../../telemetry/ride_db.dart';
 import '../../telemetry/ride_record.dart';
+import '../../theme/momentum_theme.dart';
+import '../../ui/app_chrome.dart';
 import '../last_ride_report_screen.dart';
+import 'recommendations_tab.dart';
 
 class DashboardTab extends StatefulWidget {
   const DashboardTab({
@@ -18,7 +24,7 @@ class DashboardTab extends StatefulWidget {
 
   final MomentumApi api;
 
-  /// Main shell passes this so “View tips” can jump to the recommendations tab (index `5`).
+  /// Main shell passes this so “View tips” / Garage can jump tabs.
   final void Function(int index)? onNavigateToTab;
 
   @override
@@ -26,7 +32,6 @@ class DashboardTab extends StatefulWidget {
 }
 
 class _DashboardTabState extends State<DashboardTab> {
-  bool _loading = true;
   bool _usingDemo = false;
   List<dynamic> _vehicles = const [];
 
@@ -37,7 +42,8 @@ class _DashboardTabState extends State<DashboardTab> {
   @override
   void initState() {
     super.initState();
-    LocationStore.instance.refresh();
+    CorridorStore.instance.ensure();
+    LocationStore.instance.start();
     _load();
   }
 
@@ -51,10 +57,6 @@ class _DashboardTabState extends State<DashboardTab> {
 
   Future<void> _load() async {
     if (!mounted) return;
-    setState(() {
-      _loading = true;
-      _usingDemo = false;
-    });
 
     RideRecord? ride;
     try {
@@ -62,6 +64,8 @@ class _DashboardTabState extends State<DashboardTab> {
     } catch (_) {
       ride = null;
     }
+    if (!mounted) return;
+    setState(() => _lastRide = ride);
 
     List<dynamic> v = const [];
     var usingDemo = false;
@@ -72,9 +76,21 @@ class _DashboardTabState extends State<DashboardTab> {
         usingDemo = true;
       }
     } catch (_) {
-      v = MomentumApi.dummyVehicles();
-      usingDemo = true;
+      if (_vehicles.isNotEmpty && !_usingDemo) {
+        v = _vehicles;
+        usingDemo = false;
+      } else {
+        v = MomentumApi.dummyVehicles();
+        usingDemo = true;
+      }
     }
+
+    if (!mounted) return;
+    setState(() {
+      _vehicles = v;
+      _usingDemo = usingDemo;
+      _lastRide = ride;
+    });
 
     final insights = <VehicleInsightResult>[];
     final attention = <VehicleAttention>[];
@@ -124,12 +140,8 @@ class _DashboardTabState extends State<DashboardTab> {
 
     if (!mounted) return;
     setState(() {
-      _vehicles = v;
-      _usingDemo = usingDemo;
-      _lastRide = ride;
       _fleetRollup = fleet;
       _attention = attention;
-      _loading = false;
     });
   }
 
@@ -148,454 +160,377 @@ class _DashboardTabState extends State<DashboardTab> {
   }
 
   Color _verdictAccent(BuildContext context, RideVerdict v) {
-    final scheme = Theme.of(context).colorScheme;
     return switch (v) {
-      RideVerdict.good => scheme.primary,
-      RideVerdict.moderate => scheme.secondary,
-      RideVerdict.harsh => scheme.error,
+      RideVerdict.good => MomentumColors.good,
+      RideVerdict.moderate => MomentumColors.warn,
+      RideVerdict.harsh => MomentumColors.bad,
     };
   }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final tab = widget.onNavigateToTab;
 
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 380),
-      switchInCurve: Curves.easeOutCubic,
-      switchOutCurve: Curves.easeInCubic,
-      transitionBuilder: (child, animation) =>
-          fadeSlideSwitcherChild(animation, child),
-      child: _loading
-          ? Center(
-              key: const ValueKey('dash-loading'),
-              child: SizedBox(
-                width: 38,
-                height: 38,
-                child: CircularProgressIndicator(
-                  strokeWidth: 3,
-                  color: scheme.primary,
-                ),
-              ),
-            )
-          : RefreshIndicator(
-              key: ValueKey(
-                  'dash-body-${_vehicles.length}-${_lastRide?.startedAt.millisecondsSinceEpoch ?? 0}'),
+    return AppRefresh(
               onRefresh: _load,
               child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(20),
-        children: [
-          Text(
-            'Overview',
-            style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
-          ),
-          const SizedBox(height: 8),
-          if (_usingDemo)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Text(
-                'Server unreachable — garage data is limited; OBD + local ride history still work.',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.primary),
-              ),
-            ),
-          Text(
-            'Live adapter, last trip quality, fleet health from latest server samples, and maintenance notes from the API.',
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
-          ),
-          const SizedBox(height: 16),
-
-          // Live OBD
-          ListenableBuilder(
-            listenable: ObdLiveStore.instance,
-            builder: (context, _) {
-              final o = ObdLiveStore.instance;
-              final connected = o.elmConnected;
-              return Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            connected ? Icons.bluetooth_connected : Icons.sensors_outlined,
-                            color: connected ? scheme.primary : scheme.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              'Live vehicle status',
-                              style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                            ),
-                          ),
-                          if (connected && o.lastUpdate != null)
-                            Text(
-                              _shortTime(o.lastUpdate!),
-                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      Text(
-                        connected
-                            ? (o.adapterLabel ?? 'Adapter connected')
-                            : 'Not connected — open the OBD tab to pair your ELM327.',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                      ),
-                      if (connected) ...[
-                        const SizedBox(height: 12),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            _metricChip(
-                              context,
-                              Icons.speed,
-                              'Speed',
-                              o.speedKph != null ? '${o.speedKph} km/h' : '—',
-                            ),
-                            _metricChip(
-                              context,
-                              Icons.trending_up,
-                              'RPM',
-                              o.rpm != null ? o.rpm!.toStringAsFixed(0) : '—',
-                            ),
-                            _metricChip(
-                              context,
-                              Icons.thermostat,
-                              'Coolant',
-                              o.coolantTempC != null ? '${o.coolantTempC!.toStringAsFixed(0)} °C' : '—',
-                            ),
-                            _metricChip(
-                              context,
-                              Icons.percent,
-                              'Load',
-                              o.engineLoadPct != null ? '${o.engineLoadPct!.toStringAsFixed(0)} %' : '—',
-                            ),
-                            if (o.harshBraking)
-                              Chip(
-                                avatar: Icon(Icons.warning_amber_rounded, size: 18, color: scheme.error),
-                                label: const Text('Harsh braking flag'),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 12),
-
-          // Last ride
-          Card(
-            child: InkWell(
-              onTap: _openLastRide,
-              borderRadius: BorderRadius.circular(12),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(Icons.route, color: scheme.primary),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'Last ride at a glance',
-                            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                ),
-                          ),
-                        ),
-                        Icon(Icons.chevron_right, color: scheme.onSurfaceVariant),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    if (_lastRide == null)
-                      Text(
-                        'No saved trip yet — connect OBD, drive, then disconnect to store a summary; or use Demo on the OBD tab.',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                      )
-                    else ...[
-                      Row(
-                        children: [
-                          DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: _verdictAccent(context, _lastRide!.verdict)
-                                  .withValues(alpha: 0.22),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                              child: Text(
-                                _lastRide!.verdict.name.toUpperCase(),
-                                style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                                      fontWeight: FontWeight.w800,
-                                      color: _verdictAccent(context, _lastRide!.verdict),
-                                    ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              mapVerdictLine(_lastRide!.verdict),
-                              style: Theme.of(context).textTheme.bodyMedium,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '${_lastRide!.sampleCount} samples · ended ${_fmtLocal(_lastRide!.endedAt)}',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-
-          // Fleet health
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                physics: AppRefresh.scrollPhysics,
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
                 children: [
-                  Row(
-                    children: [
-                      Icon(Icons.favorite_outline, color: scheme.primary),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Fleet health snapshot',
-                          style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
-                        ),
-                      ),
-                    ],
+                  FadeUp(
+                    child: Text(
+                      _greeting(),
+                      style: Theme.of(context).textTheme.headlineMedium,
+                    ),
                   ),
-                  const SizedBox(height: 8),
-                  if (_fleetRollup.sourcesCount == 0)
-                    Text(
-                      _fleetRollup.summary,
+                  const SizedBox(height: 6),
+                  FadeUp(
+                    delay: const Duration(milliseconds: 40),
+                    child: Text(
+                      _usingDemo
+                          ? 'Garage is local — live OBD and ride history still work.'
+                          : 'A quiet read of the car, last trip, and what needs attention.',
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: scheme.onSurfaceVariant,
+                            color: MomentumColors.muted,
                           ),
-                    )
-                  else ...[
-                    Row(
-                      children: [
-                        Text(
-                          '${_fleetRollup.averageScore}',
-                          style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                                fontWeight: FontWeight.w800,
-                              ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  FadeUp(
+                    delay: const Duration(milliseconds: 70),
+                    child: ListenableBuilder(
+                      listenable: Listenable.merge([
+                        ObdLiveStore.instance,
+                        LocationStore.instance,
+                      ]),
+                      builder: (context, _) {
+                        final o = ObdLiveStore.instance;
+                        final gps = LocationStore.instance;
+                        final connected = o.elmConnected;
+                        final gpsSpeed = gps.speedKph;
+                        return AppPanel(
+                          accent: connected || (gpsSpeed != null && gpsSpeed > 0)
+                              ? MomentumColors.accent
+                              : null,
+                          onTap: tab == null ? null : () => tab(2),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(4),
-                                child: LinearProgressIndicator(
-                                  value: (_fleetRollup.averageScore / 100).clamp(0.0, 1.0),
-                                  minHeight: 8,
-                                  backgroundColor: scheme.surfaceContainerHighest,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '${_fleetRollup.label} · ${_fleetRollup.summary}',
-                                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                      color: scheme.onSurfaceVariant,
-                                    ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (_fleetRollup.worstInsight != null &&
-                        _fleetRollup.worstInsight!.details.isNotEmpty) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        '${_fleetRollup.worstInsight!.displayName} (${_fleetRollup.worstInsight!.healthLabel})',
-                        style: Theme.of(context).textTheme.labelLarge,
-                      ),
-                      const SizedBox(height: 4),
-                      ..._fleetRollup.worstInsight!.details.take(3).map(
-                            (line) => Padding(
-                              padding: const EdgeInsets.only(bottom: 4),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                              Row(
                                 children: [
-                                  Icon(Icons.subdirectory_arrow_right, size: 16, color: scheme.outline),
-                                  const SizedBox(width: 6),
-                                  Expanded(child: Text(line)),
+                                  const SectionLabel('Live'),
+                                  const Spacer(),
+                                  StatusPill(
+                                    live: connected || gps.listening,
+                                    label: connected ? 'OBD' : (gps.listening ? 'GPS' : 'OFF'),
+                                  ),
                                 ],
                               ),
-                            ),
-                          ),
-                    ],
-                  ],
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-
-          // Maintenance & attention
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(Icons.build_circle_outlined, color: scheme.primary),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Maintenance & attention',
-                          style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                                fontWeight: FontWeight.w700,
+                              const SizedBox(height: 14),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: MetricReadout(
+                                      label: connected ? 'OBD speed' : 'GPS speed',
+                                      value: connected
+                                          ? (o.speedKph?.toString() ?? '—')
+                                          : (gpsSpeed?.toString() ?? '—'),
+                                      unit: 'km/h',
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: connected
+                                        ? MetricReadout(
+                                            label: 'Engine',
+                                            value: o.rpm?.toStringAsFixed(0) ?? '—',
+                                            unit: 'rpm',
+                                          )
+                                        : HeadingReadout(
+                                            headingDeg: gps.headingDeg,
+                                            cardinal: gps.headingCardinal,
+                                          ),
+                                  ),
+                                ],
                               ),
-                        ),
-                      ),
-                    ],
+                              if (connected) ...[
+                                const SizedBox(height: 14),
+                                ThinBar(
+                                  value: ((o.engineLoadPct ?? 0) / 100).clamp(0, 1),
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  o.notices.isNotEmpty
+                                      ? o.notices.join('  ·  ')
+                                      : [
+                                          if (gpsSpeed != null) 'GPS $gpsSpeed km/h',
+                                          if (o.coolantTempC != null)
+                                            'Coolant ${o.coolantTempC!.toStringAsFixed(0)}°',
+                                          if (o.engineLoadPct != null)
+                                            'Load ${o.engineLoadPct!.toStringAsFixed(0)}%',
+                                        ].join('  ·  '),
+                                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                                        color: o.notices.isNotEmpty ? MomentumColors.bad : null,
+                                      ),
+                                ),
+                              ] else ...[
+                                const SizedBox(height: 10),
+                                Text(
+                                  gps.error ??
+                                      'Phone GPS. Open Live to add the adapter.',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ],
+                            ],
+                          ),
+                        );
+                      },
+                    ),
                   ),
-                  const SizedBox(height: 10),
-                  if (_attention.isEmpty)
-                    Text(
-                      'Nothing urgent from latest telemetry or saved maintenance suggestions. Pull to refresh after driving or syncing the server.',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                    )
-                  else
-                    Column(
-                      children: [
-                        for (final item in _attention.take(12))
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            leading: Icon(
-                              item.isUrgent ? Icons.error_outline : Icons.info_outline,
-                              color: item.isUrgent ? scheme.error : scheme.primary,
+                  const SizedBox(height: 12),
+                  FadeUp(
+                    delay: const Duration(milliseconds: 100),
+                    child: AppPanel(
+                      onTap: _openLastRide,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const SectionLabel('Last trip'),
+                          const SizedBox(height: 10),
+                          if (_lastRide == null)
+                            Text(
+                              'Nothing recorded yet. Drive with the adapter, or drop a demo from Live.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            )
+                          else ...[
+                            Text(
+                              _lastRide!.verdict.name.toUpperCase(),
+                              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                                    color: _verdictAccent(context, _lastRide!.verdict),
+                                    letterSpacing: 1.2,
+                                  ),
                             ),
-                            title: Text(item.title),
-                            subtitle: Text('${item.vehicleLabel}\n${item.detail}'),
-                            isThreeLine: true,
-                          ),
-                        if (_attention.length > 12 && tab != null)
-                          TextButton.icon(
-                            onPressed: () => tab(5),
-                            icon: const Icon(Icons.more_horiz),
-                            label: const Text('Shop tab for more suggestions'),
-                          ),
-                      ],
+                            const SizedBox(height: 6),
+                            Text(mapVerdictLine(_lastRide!.verdict)),
+                            const SizedBox(height: 8),
+                            Text(
+                              '${_lastRide!.sampleCount} samples  ·  ${_fmtLocal(_lastRide!.endedAt)}',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
-                  if (tab != null) ...[
-                    const Divider(height: 24),
-                    Wrap(
-                      spacing: 8,
+                  ),
+                  const SizedBox(height: 12),
+                  ListenableBuilder(
+                    listenable: CorridorStore.instance,
+                    builder: (context, _) {
+                      final usual = CorridorStore.instance.usual;
+                      if (usual == null) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: FadeUp(
+                          delay: const Duration(milliseconds: 115),
+                          child: AppPanel(
+                            onTap: () => RouteWeatherScreen.open(context, usual),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const SectionLabel('Usual corridor'),
+                                const SizedBox(height: 8),
+                                Text(
+                                  usual.title,
+                                  style: Theme.of(context).textTheme.titleMedium,
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '${usual.cadenceLabel}  ·  weather along ${usual.distanceKm.toStringAsFixed(0)} km',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  FadeUp(
+                    delay: const Duration(milliseconds: 130),
+                    child: AppPanel(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const SectionLabel('Garage health'),
+                          const SizedBox(height: 12),
+                          if (_fleetRollup.sourcesCount == 0)
+                            Text(
+                              _fleetRollup.summary,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            )
+                          else ...[
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Text(
+                                  '${_fleetRollup.averageScore}',
+                                  style: Theme.of(context).textTheme.headlineLarge,
+                                ),
+                                const SizedBox(width: 8),
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Text(
+                                    _fleetRollup.label,
+                                    style: Theme.of(context).textTheme.bodySmall,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            ThinBar(value: (_fleetRollup.averageScore / 100).clamp(0.0, 1.0)),
+                            const SizedBox(height: 8),
+                            Text(
+                              _fleetRollup.summary,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  FadeUp(
+                    delay: const Duration(milliseconds: 160),
+                    child: AppPanel(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const SectionLabel('Attention'),
+                          const SizedBox(height: 12),
+                          if (_attention.isEmpty)
+                            Text(
+                              'Nothing urgent. Pull to refresh after a drive.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            )
+                          else
+                            for (final item in _attention.take(6))
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Container(
+                                      width: 6,
+                                      height: 6,
+                                      margin: const EdgeInsets.only(top: 7),
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: item.isUrgent
+                                            ? MomentumColors.bad
+                                            : MomentumColors.copper,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            item.title,
+                                            style: const TextStyle(fontWeight: FontWeight.w600),
+                                          ),
+                                          Text(
+                                            '${item.vehicleLabel}  ·  ${item.detail}',
+                                            style: Theme.of(context).textTheme.bodySmall,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          if (tab != null)
+                            Row(
+                              children: [
+                                TextButton(
+                                  onPressed: () => tab(1),
+                                  child: const Text('Garage'),
+                                ),
+                                TextButton(
+                                  onPressed: () {
+                                    if (_vehicles.length == 1) {
+                                      final raw = _vehicles.first;
+                                      if (raw is Map<String, dynamic>) {
+                                        openVehicleShop(
+                                          context,
+                                          api: widget.api,
+                                          vehicle: Vehicle.fromMap(raw),
+                                        );
+                                        return;
+                                      }
+                                    }
+                                    tab(1);
+                                  },
+                                  child: const Text('Shop'),
+                                ),
+                              ],
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  FadeUp(
+                    delay: const Duration(milliseconds: 190),
+                    child: Row(
                       children: [
-                        TextButton.icon(
-                          onPressed: () => tab(1),
-                          icon: const Icon(Icons.directions_car_outlined, size: 18),
-                          label: const Text('Vehicles'),
+                        Expanded(
+                          child: AppPanel(
+                            padding: const EdgeInsets.all(16),
+                            child: MetricReadout(
+                              compact: true,
+                              label: 'Vehicles',
+                              value: '${_vehicles.length}',
+                              unit: _usingDemo ? 'demo' : 'linked',
+                            ),
+                          ),
                         ),
-                        TextButton.icon(
-                          onPressed: () => tab(5),
-                          icon: const Icon(Icons.handyman_outlined, size: 18),
-                          label: const Text('Shop / tips'),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: ListenableBuilder(
+                            listenable: LocationStore.instance,
+                            builder: (context, _) {
+                              final loc = LocationStore.instance;
+                              final value = loc.loading
+                                  ? '…'
+                                  : loc.speedKph?.toString() ?? '—';
+                              return AppPanel(
+                                padding: const EdgeInsets.all(16),
+                                onTap: loc.loading
+                                    ? null
+                                    : () => LocationStore.instance.start(),
+                                child: MetricReadout(
+                                  compact: true,
+                                  label: 'GPS speed',
+                                  value: value,
+                                  unit: 'km/h',
+                                ),
+                              );
+                            },
+                          ),
                         ),
                       ],
                     ),
-                  ],
+                  ),
                 ],
               ),
-            ),
-          ),
-
-          const SizedBox(height: 12),
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.directions_car),
-              title: Text('Vehicles linked: ${_vehicles.length}'),
-              subtitle: Text(_usingDemo ? 'Demo fallback list' : 'Registered on the server'),
-            ),
-          ),
-          const SizedBox(height: 12),
-          ListenableBuilder(
-            listenable: LocationStore.instance,
-            builder: (context, _) {
-              final loc = LocationStore.instance;
-              final p = loc.position;
-              final subtitle = loc.loading
-                  ? 'Getting current location…'
-                  : (loc.error != null)
-                      ? loc.error!
-                      : (p == null)
-                          ? 'Tap refresh to request location'
-                          : 'Lat ${p.latitude.toStringAsFixed(5)}, Lng ${p.longitude.toStringAsFixed(5)}';
-
-              return Card(
-                child: ListTile(
-                  leading: const Icon(Icons.my_location),
-                  title: const Text('Current location'),
-                  subtitle: Text(subtitle),
-                  trailing: IconButton(
-                    tooltip: 'Refresh location',
-                    onPressed: loc.loading ? null : () => LocationStore.instance.refresh(),
-                    icon: const Icon(Icons.refresh),
-                  ),
-                ),
-              );
-            },
-          ),
-        ],
-      ),
-    ),
     );
   }
 
-  static Widget _metricChip(BuildContext context, IconData icon, String label, String value) {
-    final scheme = Theme.of(context).colorScheme;
-    return Chip(
-      avatar: Icon(icon, size: 18, color: scheme.primary),
-      label: Text('$label · $value', style: Theme.of(context).textTheme.bodySmall),
-    );
-  }
-
-  static String _shortTime(DateTime t) {
-    final now = DateTime.now();
-    final d = now.difference(t);
-    if (d.inSeconds < 60) return 'just now';
-    if (d.inMinutes < 60) return '${d.inMinutes}m ago';
-    return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  static String _greeting() {
+    final h = DateTime.now().hour;
+    if (h < 12) return 'Good morning';
+    if (h < 18) return 'Good afternoon';
+    return 'Good evening';
   }
 
   static String _fmtLocal(DateTime t) =>

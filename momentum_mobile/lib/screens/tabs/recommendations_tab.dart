@@ -1,25 +1,41 @@
 import 'package:flutter/material.dart';
 
 import '../../api/momentum_api.dart';
+import '../../features/vehicle/domain/entities/vehicle.dart';
 import '../../motion/app_motion.dart';
+import '../../theme/momentum_theme.dart';
+import '../../ui/app_chrome.dart';
+import '../../ui/momentum_mark.dart';
+
+Future<void> openVehicleShop(
+  BuildContext context, {
+  required MomentumApi api,
+  required Vehicle vehicle,
+}) {
+  return Navigator.of(context).push<void>(
+    fadeSlidePageRoute(RecommendationsTab(api: api, vehicle: vehicle)),
+  );
+}
 
 class RecommendationsTab extends StatefulWidget {
-  const RecommendationsTab({super.key, required this.api});
+  const RecommendationsTab({
+    super.key,
+    required this.api,
+    required this.vehicle,
+  });
 
   final MomentumApi api;
+  final Vehicle vehicle;
 
   @override
   State<RecommendationsTab> createState() => _RecommendationsTabState();
 }
 
 class _RecommendationsTabState extends State<RecommendationsTab> {
-  bool _loading = true;
-  List<dynamic> _vehicles = const [];
-  String? _vehicleId;
   final _commuteKm = TextEditingController(text: '15');
   List<dynamic> _items = const [];
-
-  String _vehicleIdFrom(Map<String, dynamic> v) => (v['_id'] ?? v['vehicle_id']).toString();
+  bool _loading = true;
+  bool _busy = false;
 
   @override
   void initState() {
@@ -33,118 +49,134 @@ class _RecommendationsTabState extends State<RecommendationsTab> {
     super.dispose();
   }
 
+  bool _belongsToVehicle(Map<String, dynamic> r) {
+    final id = (r['vehicle_id'] ?? r['vehicleId'])?.toString();
+    if (id == null || id.isEmpty || id == 'null') return true;
+    return id == widget.vehicle.id;
+  }
+
   Future<void> _boot() async {
-    if (!context.mounted) return;
-    setState(() => _loading = true);
-    List<dynamic> v;
-    try {
-      v = await widget.api.vehicles();
-    } catch (_) {
-      v = MomentumApi.dummyVehicles();
-    }
     List<dynamic> recs = const [];
     try {
       recs = await widget.api.listRecommendations();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
-      }
-    }
-    if (!context.mounted) return;
+    } catch (_) {}
+    if (!mounted) return;
     setState(() {
-      _vehicles = v.isEmpty ? MomentumApi.dummyVehicles() : v;
-      final list = _vehicles;
-      if (_vehicleId == null && list.isNotEmpty) {
-        _vehicleId = _vehicleIdFrom(list.first as Map<String, dynamic>);
-      }
-      _items = recs;
+      _items = recs.whereType<Map<String, dynamic>>().where(_belongsToVehicle).toList();
+      _loading = false;
     });
-    if (!context.mounted) return;
-    setState(() => _loading = false);
   }
 
   Future<void> _generate() async {
-    final id = _vehicleId;
-    if (id == null) return;
     final km = double.tryParse(_commuteKm.text.trim());
+    setState(() => _busy = true);
     try {
-      await widget.api.generateRecommendations(id, commuteKm: km);
-      final recs = await widget.api.listRecommendations();
+      final created = await widget.api.generateRecommendations(
+        widget.vehicle.id,
+        commuteKm: km,
+      );
       if (!mounted) return;
-      setState(() => _items = recs);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Recommendations updated')));
+      setState(() => _items = created);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Recommendations updated')),
+      );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-
-    return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 360),
-      switchInCurve: Curves.easeOutCubic,
-      switchOutCurve: Curves.easeInCubic,
-      transitionBuilder: (child, animation) =>
-          fadeSlideSwitcherChild(animation, child),
-      child: _loading
-          ? Center(
-              key: const ValueKey('rec-loading'),
-              child: CircularProgressIndicator(color: scheme.primary),
-            )
-          : ListView(
-              key: ValueKey('rec-${_vehicleId}_${_items.length}'),
-              padding: const EdgeInsets.all(16),
+    final v = widget.vehicle;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(v.model),
+      ),
+      body: _loading
+          ? const MomentumLoading()
+          : AppRefresh(
+              onRefresh: _boot,
+              child: ListView(
+              physics: AppRefresh.scrollPhysics,
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
               children: [
-        Text('Vehicle recommendations', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 8),
-        Text(
-          'Prototype matcher uses average speed, last analysis harsh events, and commute length vs. a static catalog.',
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-        ),
-        const SizedBox(height: 12),
-        DropdownButtonFormField<String>(
-          initialValue: _vehicleId,
-          decoration: const InputDecoration(labelText: 'Base vehicle profile', border: OutlineInputBorder()),
-          items: _vehicles
-              .map(
-                (v) => DropdownMenuItem<String>(
-                  value: _vehicleIdFrom(v as Map<String, dynamic>),
-                  child: Text('${v['vehicle_model']}'),
+                FadeUp(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SectionLabel('Catalog'),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Shop',
+                        style: Theme.of(context).textTheme.headlineMedium,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${v.year}  ·  ${v.type}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
                 ),
-              )
-              .toList(),
-          onChanged: (x) => setState(() => _vehicleId = x),
-        ),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _commuteKm,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(labelText: 'Typical commute (km)', border: OutlineInputBorder()),
-        ),
-        const SizedBox(height: 12),
-        FilledButton.icon(onPressed: _vehicleId == null ? null : _generate, icon: const Icon(Icons.auto_awesome), label: const Text('Generate')),
-        const SizedBox(height: 20),
-        Text('Saved recommendations', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 8),
-        if (_items.isEmpty)
-          const Text('None yet.')
-        else
-          ..._items.map((raw) {
-            final r = raw as Map<String, dynamic>;
-            return Card(
-              child: ListTile(
-                title: Text(r['recommendation_type']?.toString() ?? ''),
-                subtitle: Text(r['description']?.toString() ?? ''),
-                isThreeLine: true,
-              ),
-            );
-          }),
-      ],
-    ),
+                const SizedBox(height: 18),
+                FadeUp(
+                  delay: const Duration(milliseconds: 50),
+                  child: AppPanel(
+                    child: Column(
+                      children: [
+                        TextField(
+                          controller: _commuteKm,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: 'Typical commute (km)'),
+                        ),
+                        const SizedBox(height: 14),
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton(
+                            onPressed: _busy ? null : _generate,
+                            child: Text(_busy ? 'Working…' : 'Generate'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 22),
+                const SectionLabel('Saved'),
+                const SizedBox(height: 10),
+                if (_items.isEmpty)
+                  Text(
+                    'None yet for this car.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  )
+                else
+                  ..._items.map((raw) {
+                    final r = raw as Map<String, dynamic>;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: AppPanel(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              (r['recommendation_type']?.toString() ?? '').toUpperCase(),
+                              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    color: MomentumColors.accent,
+                                  ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(r['description']?.toString() ?? ''),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+              ],
+            ),
+            ),
     );
   }
 }

@@ -1,106 +1,102 @@
 import 'package:flutter/material.dart';
+
 import '../../features/vehicle/domain/entities/vehicle.dart';
+import '../../theme/momentum_theme.dart';
+import '../../ui/app_chrome.dart';
 
 class VehicleCard extends StatelessWidget {
   const VehicleCard({
     super.key,
     required this.vehicle,
     required this.onTap,
+    required this.onShop,
     required this.onDelete,
   });
 
   final Vehicle vehicle;
   final VoidCallback onTap;
+  final VoidCallback onShop;
   final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final healthColor = vehicle.health > 0.8 ? Colors.green : (vehicle.health > 0.5 ? Colors.orange : Colors.red);
+    final health = (vehicle.health * 100).toInt();
+    final healthColor = health > 80
+        ? MomentumColors.good
+        : (health > 50 ? MomentumColors.warn : MomentumColors.bad);
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(24),
-        boxShadow: [
-          BoxShadow(
-            color: scheme.shadow.withOpacity(0.05),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: AppPanel(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 60,
-                    height: 60,
-                    decoration: BoxDecoration(
-                      color: scheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Icon(Icons.directions_car, color: scheme.onPrimaryContainer, size: 32),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        vehicle.model,
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${vehicle.year}  ·  ${vehicle.type}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 16),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          vehicle.model,
-                          style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
-                        ),
-                        Text(
-                          '${vehicle.year} · ${vehicle.type}',
-                          style: TextStyle(color: scheme.onSurfaceVariant),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: onDelete,
-                    icon: Icon(Icons.delete_outline, color: scheme.error),
-                    tooltip: 'Remove vehicle',
-                  ),
-                ],
+                ),
+                IconButton(
+                  onPressed: onDelete,
+                  icon: const Icon(Icons.close, size: 18, color: MomentumColors.muted),
+                  tooltip: 'Remove',
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            ThinBar(value: vehicle.health.clamp(0.0, 1.0), color: healthColor),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                _stat('Health', '$health%', healthColor),
+                _stat('Average', '${vehicle.fuelAverage} L/100', MomentumColors.paper),
+                _stat('Status', vehicle.lastDrivingStatus, MomentumColors.steel),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: onShop,
+                icon: const Icon(Icons.storefront_outlined, size: 16),
+                label: const Text('Shop'),
               ),
-              const SizedBox(height: 16),
-              const Divider(height: 1),
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  _buildMiniStat(context, 'Health', '${(vehicle.health * 100).toInt()}%', healthColor),
-                  _buildMiniStat(context, 'Average', '${vehicle.fuelAverage} L/100', scheme.primary),
-                  _buildMiniStat(context, 'Driving', vehicle.lastDrivingStatus, Colors.blue),
-                ],
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _buildMiniStat(BuildContext context, String label, String value, Color color) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant)),
-        Text(
-          value,
-          style: TextStyle(fontWeight: FontWeight.bold, color: color, fontSize: 14),
-        ),
-      ],
+  Widget _stat(String label, String value, Color color) {
+    return Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SectionLabel(label),
+          const SizedBox(height: 4),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontWeight: FontWeight.w600, color: color, fontSize: 13),
+          ),
+        ],
+      ),
     );
   }
 }

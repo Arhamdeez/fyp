@@ -15,6 +15,15 @@ class RideDemo {
     const harshAccelCount = 1;
     const highRpmSamples = 0;
     const avgLoad = 38.5;
+    const readings = RideReadings(
+      maxThrottlePct: 34,
+      avgThrottlePct: 16,
+      maxCoolantC: 86,
+      avgCoolantC: 79,
+      maxIntakeC: 29,
+      avgIntakeC: 24,
+      maxEngineLoadPct: 44,
+    );
 
     final verdict = RideRecord.computeVerdict(
       harshBrakingCount: harshBrakingCount,
@@ -33,12 +42,13 @@ class RideDemo {
       harshAccelCount: harshAccelCount,
       highRpmSamples: highRpmSamples,
       avgEngineLoadPct: avgLoad,
+      readings: readings,
     );
 
     return RideRecord(
       startedAt: started,
       endedAt: ended,
-      adapterLabel: 'Demo · smooth city run',
+      adapterLabel: 'Sample · easy city run',
       sampleCount: sampleCount,
       maxSpeedKph: maxSpeedKph,
       maxRpm: maxRpm,
@@ -48,6 +58,7 @@ class RideDemo {
       avgEngineLoadPct: avgLoad,
       verdict: verdict,
       summaryLines: lines,
+      readings: readings,
     );
   }
 
@@ -61,6 +72,15 @@ class RideDemo {
     const harshAccelCount = 8;
     const highRpmSamples = 58;
     const avgLoad = 68.0;
+    const readings = RideReadings(
+      maxThrottlePct: 91,
+      avgThrottlePct: 62,
+      maxCoolantC: 98,
+      avgCoolantC: 89,
+      maxIntakeC: 41,
+      avgIntakeC: 32,
+      maxEngineLoadPct: 86,
+    );
 
     final verdict = RideRecord.computeVerdict(
       harshBrakingCount: harshBrakingCount,
@@ -79,12 +99,13 @@ class RideDemo {
       harshAccelCount: harshAccelCount,
       highRpmSamples: highRpmSamples,
       avgEngineLoadPct: avgLoad,
+      readings: readings,
     );
 
     return RideRecord(
       startedAt: started,
       endedAt: ended,
-      adapterLabel: 'Demo · spirited / harsh',
+      adapterLabel: 'Sample · hard drive',
       sampleCount: sampleCount,
       maxSpeedKph: maxSpeedKph,
       maxRpm: maxRpm,
@@ -94,6 +115,7 @@ class RideDemo {
       avgEngineLoadPct: avgLoad,
       verdict: verdict,
       summaryLines: lines,
+      readings: readings,
     );
   }
 }

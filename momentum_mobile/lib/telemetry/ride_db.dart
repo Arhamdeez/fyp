@@ -9,6 +9,21 @@ class RideDb {
   static final RideDb instance = RideDb._();
 
   Database? _db;
+  final List<void Function()> _savedListeners = [];
+
+  void addSavedListener(void Function() listener) {
+    _savedListeners.add(listener);
+  }
+
+  void removeSavedListener(void Function() listener) {
+    _savedListeners.remove(listener);
+  }
+
+  void _notifySaved() {
+    for (final listener in List<void Function()>.of(_savedListeners)) {
+      listener();
+    }
+  }
 
   Future<Database> get database async {
     if (_db != null) return _db!;
@@ -21,9 +36,14 @@ class RideDb {
     final path = p.join(dir, 'momentum_rides.db');
     return openDatabase(
       path,
-      version: 1,
+      version: 2,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
+      },
+      onUpgrade: (db, oldVersion, _) async {
+        if (oldVersion < 2) {
+          await db.execute('ALTER TABLE rides ADD COLUMN readings_json TEXT');
+        }
       },
       onCreate: (db, _) async {
         await db.execute('''
@@ -39,7 +59,8 @@ CREATE TABLE rides (
   harsh_accel_count INTEGER NOT NULL,
   high_rpm_samples INTEGER NOT NULL,
   avg_engine_load_pct REAL,
-  verdict TEXT NOT NULL
+  verdict TEXT NOT NULL,
+  readings_json TEXT
 );
 ''');
         await db.execute('''
@@ -57,18 +78,36 @@ CREATE TABLE ride_summary_lines (
 
   Future<int> insertRide(RideRecord record) async {
     final db = await database;
-    return db.transaction<int>((txn) async {
-      final id = await txn.insert('rides', record.toRowWithoutId());
+    final id = await db.transaction<int>((txn) async {
+      final rideId = await txn.insert('rides', record.toRowWithoutId());
       final lines = record.summaryLines;
       for (var i = 0; i < lines.length; i++) {
         await txn.insert('ride_summary_lines', {
-          'ride_id': id,
+          'ride_id': rideId,
           'line_index': i,
           'body': lines[i],
         });
       }
-      return id;
+      return rideId;
     });
+    _notifySaved();
+    return id;
+  }
+
+  Future<List<RideRecord>> listRecent({int limit = 12}) async {
+    final db = await database;
+    final rows = await db.query(
+      'rides',
+      orderBy: 'ended_at_ms DESC',
+      limit: limit,
+    );
+    final out = <RideRecord>[];
+    for (final row in rows) {
+      final id = row['id'] as int;
+      final lines = await _linesForRide(db, id);
+      out.add(RideRecord.fromRow(row, lines));
+    }
+    return out;
   }
 
   Future<RideRecord?> latestRide() async {

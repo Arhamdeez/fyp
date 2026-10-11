@@ -10,6 +10,6 @@ extension RouteTypeAccent on RouteType {
         RouteType.fastest => const Color(0xFF2563EB),
         RouteType.eco => const Color(0xFF16A34A),
         RouteType.leastTraffic => const Color(0xFFF59E0B),
-        RouteType.recommended => const Color(0xFF0D9488),
+        RouteType.recommended => const Color(0xFFE23B3B),
       };
 }

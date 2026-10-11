@@ -68,22 +68,26 @@ class _TabEntranceState extends State<TabEntrance>
   }
 }
 
-/// Full-screen route: fade + slight upward slide (in); mirrors on pop.
+/// Full-screen push. The new page is solid, so the screen under it never shows through.
 Route<T> fadeSlidePageRoute<T>(Widget page) {
   return PageRouteBuilder<T>(
-    transitionDuration: const Duration(milliseconds: 320),
-    reverseTransitionDuration: const Duration(milliseconds: 260),
+    opaque: true,
+    transitionDuration: const Duration(milliseconds: 280),
+    reverseTransitionDuration: const Duration(milliseconds: 220),
     pageBuilder: (context, animation, secondaryAnimation) => page,
     transitionsBuilder: (context, animation, secondaryAnimation, child) {
-      final curved =
-          CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
-      return FadeTransition(
-        opacity: curved,
-        child: SlideTransition(
-          position: Tween<Offset>(
-            begin: const Offset(0, 0.048),
-            end: Offset.zero,
-          ).animate(curved),
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      );
+      return SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(1, 0),
+          end: Offset.zero,
+        ).animate(curved),
+        child: ColoredBox(
+          color: Theme.of(context).scaffoldBackgroundColor,
           child: child,
         ),
       );
@@ -91,18 +95,16 @@ Route<T> fadeSlidePageRoute<T>(Widget page) {
   );
 }
 
-/// For [AnimatedSwitcher] — incoming child fades and rises slightly.
+/// Incoming child slides in on its own. Callers should drop the previous child
+/// so two copies are not stacked.
 Widget fadeSlideSwitcherChild(
   Animation<double> animation,
   Widget child, {
-  Offset begin = const Offset(0, 0.022),
+  Offset begin = const Offset(0.06, 0),
 }) {
   final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
-  return FadeTransition(
-    opacity: curved,
-    child: SlideTransition(
-      position: Tween<Offset>(begin: begin, end: Offset.zero).animate(curved),
-      child: child,
-    ),
+  return SlideTransition(
+    position: Tween<Offset>(begin: begin, end: Offset.zero).animate(curved),
+    child: child,
   );
 }

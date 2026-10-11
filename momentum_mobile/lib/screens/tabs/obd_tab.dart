@@ -5,14 +5,21 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bluetooth_serial/flutter_bluetooth_serial.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../../live/location_store.dart';
 import '../../live/obd_live_store.dart';
+import '../../routes/services/commute_tracker.dart';
+import '../../routes/stores/corridor_store.dart';
 import '../../motion/app_motion.dart';
 import '../../obd/elm_connection.dart';
 import '../../obd/obd_pid_parse.dart';
 import '../../telemetry/ride_demo.dart';
 import '../../telemetry/ride_db.dart';
 import '../../telemetry/ride_session.dart';
+import '../../theme/momentum_theme.dart';
+import '../../ui/app_chrome.dart';
+import '../drive_cluster_screen.dart';
 import '../last_ride_report_screen.dart';
+import '../obd_sensors_screen.dart';
 import '../obd_trouble_codes_screen.dart';
 
 /// Live ELM327 (Bluetooth Classic) — shows raw lines from the dongle + decoded speed/RPM.
@@ -41,6 +48,17 @@ class _ObdTabState extends State<ObdTab> {
   double? _coolantTempC;
   double? _intakeTempC;
   double? _throttlePct;
+  double? _batteryVolts;
+  double? _fuelLevelPct;
+  double? _mafGs;
+  double? _shortFuelTrimPct;
+  double? _longFuelTrimPct;
+  double? _timingAdvanceDeg;
+  double? _o2Volts;
+  bool? _checkEngineOn;
+  int? _storedCodeCount;
+  bool _supportRequested = false;
+  int _slowCursor = 0;
   bool _harshBraking = false;
   int? _lastSpeedForBrake;
   DateTime? _lastSpeedAt;
@@ -75,29 +93,40 @@ class _ObdTabState extends State<ObdTab> {
 
   static const int _maxLog = 350;
 
+  bool _pollEnabled = false;
+
+  void _startPollTimer() {
+    _pollEnabled = true;
+    _elm.stopKeepAlive();
+    _scheduleNextPoll();
+  }
+
   void _stopPollTimer() {
+    _pollEnabled = false;
     _pollTimer?.cancel();
     _pollTimer = null;
   }
 
-  void _startPollTimer() {
-    _stopPollTimer();
-    if (!_elm.isConnected) return;
-    _pollTimer =
-        Timer.periodic(const Duration(milliseconds: 650), (_) async {
+  void _scheduleNextPoll() {
+    _pollTimer?.cancel();
+    if (!_pollEnabled || !_elm.isConnected) return;
+    _pollTimer = Timer(const Duration(milliseconds: 40), () async {
+      if (!_pollEnabled || !_elm.isConnected) return;
       try {
         await _pollOnce();
       } catch (e) {
         if (mounted) {
-          setState(() => _status = 'Poll error: ${_friendlyError(e)}');
+          setState(() => _status = 'Poll retrying — ${_friendlyError(e)}');
         }
       }
+      if (mounted && _pollEnabled && _elm.isConnected) _scheduleNextPoll();
     });
   }
 
   Future<void> _openTroubleCodes() async {
     if (!_elm.isConnected || _busy) return;
     _stopPollTimer();
+    _elm.startKeepAlive(interval: const Duration(seconds: 8));
     try {
       await ObdTroubleCodesScreen.open(context, elm: _elm);
     } finally {
@@ -129,6 +158,11 @@ class _ObdTabState extends State<ObdTab> {
     }
     try {
       await RideDb.instance.insertRide(rec);
+      unawaited(
+        CommuteTracker.instance.endLeg().then(
+          (_) => CorridorStore.instance.refresh(silent: true),
+        ),
+      );
     } catch (e, stack) {
       debugPrint('RideDb.insertRide failed: $e\n$stack');
       if (!mounted) return;
@@ -217,6 +251,7 @@ class _ObdTabState extends State<ObdTab> {
     _freezeAtSilentTripEnd = null;
     _rideSession = RideSession();
     _resetMotionAnchorsForNewTrip();
+    unawaited(CommuteTracker.instance.beginLeg());
     if (mounted) {
       setState(
         () => _status =
@@ -284,6 +319,7 @@ class _ObdTabState extends State<ObdTab> {
   @override
   void initState() {
     super.initState();
+    LocationStore.instance.start();
     // Android 12+ requires BLUETOOTH_CONNECT before BluetoothAdapter.getBondedDevices().
     // Never touch the adapter until runtime permissions are granted (avoids native crash).
     if (Platform.isAndroid) {
@@ -378,6 +414,16 @@ class _ObdTabState extends State<ObdTab> {
     var coolant = _coolantTempC;
     var intake = _intakeTempC;
     var throttle = _throttlePct;
+    var battery = _batteryVolts;
+    var fuel = _fuelLevelPct;
+    var maf = _mafGs;
+    var stft = _shortFuelTrimPct;
+    var ltft = _longFuelTrimPct;
+    var timing = _timingAdvanceDeg;
+    var o2 = _o2Volts;
+    var checkEngine = _checkEngineOn;
+    var codes = _storedCodeCount;
+    Set<int>? supported;
     final s = parseSpeedKph(line);
     if (s != null) speed = s;
     final r = parseRpm(line);
@@ -390,6 +436,27 @@ class _ObdTabState extends State<ObdTab> {
     if (i != null) intake = i;
     final t = parseThrottlePct(line);
     if (t != null) throttle = t;
+    final volts = parseBatteryVolts(line);
+    if (volts != null) battery = volts;
+    final level = parseFuelLevelPct(line);
+    if (level != null) fuel = level;
+    final air = parseMafGs(line);
+    if (air != null) maf = air;
+    final shortTrim = parseFuelTrimPct(line, 0x06);
+    if (shortTrim != null) stft = shortTrim;
+    final longTrim = parseFuelTrimPct(line, 0x07);
+    if (longTrim != null) ltft = longTrim;
+    final advance = parseTimingAdvanceDeg(line);
+    if (advance != null) timing = advance;
+    final oxygen = parseO2Volts(line);
+    if (oxygen != null) o2 = oxygen;
+    final lamp = parseCheckEngine(line);
+    if (lamp != null) {
+      checkEngine = lamp.on;
+      codes = lamp.count;
+    }
+    final pids = parseSupportedPids(line);
+    if (pids != null) supported = pids;
     final now = DateTime.now();
     if (s != null) {
       final isHarsh = _updateHarshBraking(s, now);
@@ -408,6 +475,15 @@ class _ObdTabState extends State<ObdTab> {
       _coolantTempC = coolant;
       _intakeTempC = intake;
       _throttlePct = throttle;
+      _batteryVolts = battery;
+      _fuelLevelPct = fuel;
+      _mafGs = maf;
+      _shortFuelTrimPct = stft;
+      _longFuelTrimPct = ltft;
+      _timingAdvanceDeg = timing;
+      _o2Volts = o2;
+      _checkEngineOn = checkEngine;
+      _storedCodeCount = codes;
       _harshBraking = harshBraking;
     });
     ObdLiveStore.instance.updateFromObd(
@@ -418,6 +494,16 @@ class _ObdTabState extends State<ObdTab> {
       coolantTempC: coolant,
       intakeTempC: intake,
       throttlePct: throttle,
+      batteryVolts: battery,
+      fuelLevelPct: fuel,
+      mafGs: maf,
+      shortFuelTrimPct: stft,
+      longFuelTrimPct: ltft,
+      timingAdvanceDeg: timing,
+      o2Volts: o2,
+      checkEngineOn: checkEngine,
+      storedCodeCount: codes,
+      supportedPids: supported,
       harshBraking: harshBraking,
     );
   }
@@ -467,23 +553,46 @@ class _ObdTabState extends State<ObdTab> {
     return compact.length > 90 ? '${compact.substring(0, 87)}...' : compact;
   }
 
+  /// Skips a PID the car already said it does not support.
+  Future<void> _ask(String command, [int? pid, Duration? timeout]) async {
+    if (!_elm.isConnected) return;
+    final supported = ObdLiveStore.instance.supportedPids;
+    if (pid != null && supported != null && !supported.contains(pid)) return;
+    await _elm.writeCommandAndWait(
+      command,
+      timeout: timeout ?? const Duration(milliseconds: 1600),
+    );
+  }
+
   Future<void> _pollOnce() async {
     if (!_elm.isConnected) return;
     if (_polling) return;
     _polling = true;
     try {
-      // Fast loop: speed (0D), RPM (0C), engine load (04), coolant (05), intake (0F), throttle (11).
-      await _elm.writeCommand('010D');
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      await _elm.writeCommand('010C');
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      await _elm.writeCommand('0104');
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      await _elm.writeCommand('0105');
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      await _elm.writeCommand('010F');
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      await _elm.writeCommand('0111');
+      if (!_supportRequested) {
+        _supportRequested = true;
+        await _ask('0100', null, const Duration(seconds: 8));
+      }
+      // Speed, rpm, load, and throttle every pass. One extra sensor rotates in.
+      await _ask('010D', 0x0D);
+      await _ask('010C', 0x0C);
+      await _ask('0104', 0x04);
+      await _ask('0111', 0x11);
+      const slow = <(String, int?)>[
+        ('0105', 0x05),
+        ('010F', 0x0F),
+        ('0101', 0x01),
+        ('0106', 0x06),
+        ('0107', 0x07),
+        ('010E', 0x0E),
+        ('0110', 0x10),
+        ('0114', 0x14),
+        ('012F', 0x2F),
+        ('ATRV', null),
+      ];
+      final extra = slow[_slowCursor % slow.length];
+      _slowCursor++;
+      await _ask(extra.$1, extra.$2);
       // Heartbeat update even if the ECU returns same values.
       if (mounted) {
         ObdLiveStore.instance.updateFromObd(
@@ -510,6 +619,9 @@ class _ObdTabState extends State<ObdTab> {
           speedKph: _speedKph,
           rpm: _rpm,
           engineLoadPct: _engineLoadPct,
+          throttlePct: _throttlePct,
+          coolantTempC: _coolantTempC,
+          intakeTempC: _intakeTempC,
         );
       }
     } finally {
@@ -572,6 +684,7 @@ class _ObdTabState extends State<ObdTab> {
       _rideSession = RideSession();
       _resetMotionAnchorsForNewTrip();
       _startRideStallWatcher();
+      unawaited(CommuteTracker.instance.beginLeg());
 
       _lineSub = _elm.lines.listen(_appendLog);
 
@@ -588,11 +701,13 @@ class _ObdTabState extends State<ObdTab> {
         adapterLabel: _adapterShortLabel(dev),
       );
 
-      await _elm.writeCommand('ATZ');
-      await Future<void>.delayed(const Duration(milliseconds: 1500));
-      await _elm.writeCommand('ATE0');
-      await _elm.writeCommand('ATL0');
-      await _elm.writeCommand('ATSP0');
+      await _elm.writeCommandAndWait('ATZ', timeout: const Duration(seconds: 3));
+      await _elm.writeCommandAndWait('ATE0');
+      await _elm.writeCommandAndWait('ATL0');
+      await _elm.writeCommandAndWait('ATH0');
+      await _elm.writeCommandAndWait('ATST96');
+      await _elm.writeCommandAndWait('ATAT1');
+      await _elm.writeCommandAndWait('ATSP0');
 
       setState(
         () => _status =
@@ -654,6 +769,16 @@ class _ObdTabState extends State<ObdTab> {
         _coolantTempC = null;
         _intakeTempC = null;
         _throttlePct = null;
+        _batteryVolts = null;
+        _fuelLevelPct = null;
+        _mafGs = null;
+        _shortFuelTrimPct = null;
+        _longFuelTrimPct = null;
+        _timingAdvanceDeg = null;
+        _o2Volts = null;
+        _checkEngineOn = null;
+        _storedCodeCount = null;
+        _supportRequested = false;
         _harshBraking = false;
         _lastSpeedForBrake = null;
         _lastSpeedAt = null;
@@ -670,480 +795,413 @@ class _ObdTabState extends State<ObdTab> {
   @override
   Widget build(BuildContext context) {
     if (!Platform.isAndroid) {
-      return ListView(
+      return AppRefresh(
+        onRefresh: () async {},
+        child: ListView(
+        physics: AppRefresh.scrollPhysics,
         padding: const EdgeInsets.all(24),
         children: [
-          Text(
-            'OBD-II over Bluetooth Classic is implemented for Android only.\n'
-            'Use an Android phone with a paired ELM327 adapter.',
-            style: Theme.of(context).textTheme.bodyLarge,
-            textAlign: TextAlign.center,
+          const FadeUp(
+            child: Text(
+              'Live telemetry is Android-only. Use a paired ELM327, or preview a demo ride.',
+              textAlign: TextAlign.center,
+            ),
           ),
           const SizedBox(height: 20),
-          Text(
-            'You can still try ride summaries:',
-            style: Theme.of(context).textTheme.titleSmall,
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 12),
           Wrap(
             alignment: WrapAlignment.center,
             spacing: 8,
             runSpacing: 8,
             children: [
-              OutlinedButton.icon(
+              OutlinedButton(
                 onPressed: () => _saveDemoRide('smooth'),
-                icon: const Icon(Icons.directions_car_outlined),
-                label: const Text('Demo · smooth'),
+                child: const Text('Demo · smooth'),
               ),
-              OutlinedButton.icon(
+              OutlinedButton(
                 onPressed: () => _saveDemoRide('harsh'),
-                icon: const Icon(Icons.report_gmailerrorred_outlined),
-                label: const Text('Demo · harsh'),
+                child: const Text('Demo · harsh'),
               ),
-              FilledButton.icon(
+              FilledButton(
                 onPressed: () {
                   Navigator.of(context).push<void>(
                     fadeSlidePageRoute(const LastRideReportScreen()),
                   );
                 },
-                icon: const Icon(Icons.history_edu_outlined),
-                label: const Text('Last ride'),
+                child: const Text('Last ride'),
               ),
             ],
           ),
         ],
+      ),
       );
     }
 
-    return ListView(
-      padding: const EdgeInsets.only(bottom: 12),
+    final live = _elm.isConnected;
+    return AppRefresh(
+      onRefresh: () async {
+        await LocationStore.instance.refresh();
+        if (Platform.isAndroid) await _loadBonded();
+      },
+      child: ListView(
+      physics: AppRefresh.scrollPhysics,
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+        FadeUp(
           child: Row(
             children: [
               Expanded(
-                child: Text(
-                  'ELM327 live',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ),
-              Tooltip(
-                message: 'Save a fake ride to test summaries',
-                child: PopupMenuButton<String>(
-                  onSelected: (v) => unawaited(_saveDemoRide(v)),
-                  itemBuilder: (context) => const [
-                    PopupMenuItem(value: 'smooth', child: Text('Demo · smooth')),
-                    PopupMenuItem(value: 'harsh', child: Text('Demo · harsh')),
-                  ],
-                  icon: Icon(
-                    Icons.science_outlined,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-              Tooltip(
-                message:
-                    _elm.isConnected ? 'Car issues · trouble codes' : 'Connect OBD first',
-                child: Material(
-                  color: (_busy || !_elm.isConnected)
-                      ? Theme.of(context).colorScheme.surfaceContainerHighest
-                      : Theme.of(context)
-                          .colorScheme
-                          .errorContainer
-                          .withValues(alpha: 0.95),
-                  clipBehavior: Clip.antiAlias,
-                  shape: const CircleBorder(),
-                  child: InkWell(
-                    customBorder: const CircleBorder(),
-                    onTap: _busy
-                        ? null
-                        : () async {
-                            if (!_elm.isConnected) {
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Connect your OBD adapter first (tap Connect & read below).',
-                                  ),
-                                ),
-                              );
-                              return;
-                            }
-                            await _openTroubleCodes();
-                          },
-                    child: Padding(
-                      padding: const EdgeInsets.all(13),
-                      child: Icon(
-                        Icons.report_problem_rounded,
-                        size: 26,
-                        color: _elm.isConnected && !_busy
-                            ? Theme.of(context).colorScheme.onErrorContainer
-                            : Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SectionLabel('Adapter'),
+                    const SizedBox(height: 6),
+                    Text(
+                      live ? 'Instrument cluster' : 'Standby',
+                      style: Theme.of(context).textTheme.headlineSmall,
                     ),
-                  ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 4),
-              OutlinedButton.icon(
-                onPressed: () async {
-                  await Navigator.of(context).push<void>(
+              IconButton(
+                tooltip: 'Trouble codes',
+                onPressed: _busy
+                    ? null
+                    : () async {
+                        if (!live) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Connect the adapter first.')),
+                          );
+                          return;
+                        }
+                        await _openTroubleCodes();
+                      },
+                icon: Icon(
+                  Icons.report_gmailerrorred_outlined,
+                  color: _checkEngineOn == true
+                      ? MomentumColors.bad
+                      : (live ? MomentumColors.paper : MomentumColors.muted),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Last ride',
+                onPressed: () {
+                  Navigator.of(context).push<void>(
                     fadeSlidePageRoute(const LastRideReportScreen()),
                   );
                 },
-                icon: const Icon(Icons.history_edu_outlined),
-                label: const Text('Last ride'),
+                icon: const Icon(Icons.history, color: MomentumColors.muted),
+              ),
+              PopupMenuButton<String>(
+                onSelected: (v) => unawaited(_saveDemoRide(v)),
+                itemBuilder: (context) => const [
+                  PopupMenuItem(value: 'smooth', child: Text('Demo · smooth')),
+                  PopupMenuItem(value: 'harsh', child: Text('Demo · harsh')),
+                ],
+                icon: const Icon(Icons.more_horiz, color: MomentumColors.muted),
               ),
             ],
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          child: Text(
-            'Pair your dongle in system Bluetooth, then select it here. Raw lines from the adapter appear below; '
-            'metrics update when the ECU returns Mode 01 frames.',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+        const SizedBox(height: 14),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: Material(
+            color: MomentumColors.raised,
+            borderRadius: BorderRadius.circular(999),
+            child: InkWell(
+              onTap: () => Navigator.of(context).push<void>(
+                fadeSlidePageRoute(const DriveClusterScreen()),
+              ),
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(12, 8, 14, 8),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: MomentumColors.hairline),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.stay_current_landscape, size: 16, color: MomentumColors.paper),
+                    SizedBox(width: 8),
+                    Text(
+                      'CAR VIEW',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 1.4,
+                        color: MomentumColors.paper,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-          child: Row(
-            children: [
-              Expanded(
-                child: InputDecorator(
-                  decoration: const InputDecoration(
-                    labelText: 'Paired adapter',
-                    border: OutlineInputBorder(),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<BluetoothDevice>(
-                      isExpanded: true,
-                      value:
-                          _selected != null &&
-                              _bonded.any(
-                                (d) => d.address == _selected!.address,
+        const SizedBox(height: 16),
+        FadeUp(
+          delay: const Duration(milliseconds: 40),
+          child: AppPanel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<BluetoothDevice>(
+                          isExpanded: true,
+                          value: _selected != null &&
+                                  _bonded.any((d) => d.address == _selected!.address)
+                              ? _selected
+                              : null,
+                          hint: const Text('Paired adapter'),
+                          dropdownColor: MomentumColors.raised,
+                          items: _bonded
+                              .map(
+                                (d) => DropdownMenuItem(
+                                  value: d,
+                                  child: Text(
+                                    '${d.name ?? 'OBD'}  ${d.address}',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
                               )
-                          ? _selected
-                          : null,
-                      hint: const Text('Select dongle'),
-                      items: _bonded
-                          .map(
-                            (d) => DropdownMenuItem(
-                              value: d,
-                              child: Text(
-                                '${d.name ?? "OBD"} (${d.address})',
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: _elm.isConnected
-                          ? null
-                          : (d) {
-                              setState(() => _selected = d);
-                            },
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              IconButton.outlined(
-                tooltip: 'Refresh paired list',
-                onPressed: _busy ? null : () => _bootstrapAndroidBt(),
-                icon: const Icon(Icons.refresh),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-          child: Row(
-            children: [
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: _busy
-                      ? null
-                      : _elm.isConnected
-                      ? null
-                      : _connect,
-                  icon: const Icon(Icons.link),
-                  label: const Text('Connect & read'),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _elm.isConnected ? _disconnect : null,
-                  icon: const Icon(Icons.link_off),
-                  label: const Text('Disconnect'),
-                ),
-              ),
-            ],
-          ),
-        ),
-        if (_status != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            child: Text(_status!, style: Theme.of(context).textTheme.bodySmall),
-          ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-          child: Row(
-            children: [
-              Expanded(
-                child: Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Speed',
-                          style: Theme.of(context).textTheme.labelMedium,
+                              .toList(),
+                          onChanged: live
+                              ? null
+                              : (d) => setState(() => _selected = d),
                         ),
-                        Text(
-                          _speedKph == null ? '—' : '$_speedKph km/h',
-                          style: Theme.of(context).textTheme.headlineSmall,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'RPM',
-                          style: Theme.of(context).textTheme.labelMedium,
-                        ),
-                        Text(
-                          _rpm == null ? '—' : _rpm!.toStringAsFixed(0),
-                          style: Theme.of(context).textTheme.headlineSmall,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          child: Card(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  const Icon(Icons.tune),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Engine load',
-                          style: Theme.of(context).textTheme.labelMedium,
-                        ),
-                        Text(
-                          _engineLoadPct == null
-                              ? '—'
-                              : '${_engineLoadPct!.toStringAsFixed(1)} %',
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (_engineLoadPct != null)
-                    Text(
-                      'PID 04',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                     ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          child: Row(
-            children: [
-              Expanded(
-                child: Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Coolant temp',
-                          style: Theme.of(context).textTheme.labelMedium,
-                        ),
-                        Text(
-                          _coolantTempC == null
-                              ? '—'
-                              : '${_coolantTempC!.toStringAsFixed(0)} °C',
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                      ],
+                    IconButton(
+                      onPressed: _busy ? null : _bootstrapAndroidBt,
+                      icon: const Icon(Icons.refresh, size: 20),
                     ),
-                  ),
+                  ],
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Intake temp',
-                          style: Theme.of(context).textTheme.labelMedium,
-                        ),
-                        Text(
-                          _intakeTempC == null
-                              ? '—'
-                              : '${_intakeTempC!.toStringAsFixed(0)} °C',
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          child: Card(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  const Icon(Icons.speed),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Throttle position',
-                          style: Theme.of(context).textTheme.labelMedium,
-                        ),
-                        Text(
-                          _throttlePct == null
-                              ? '—'
-                              : '${_throttlePct!.toStringAsFixed(1)} %',
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (_throttlePct != null)
-                    Text(
-                      'PID 11',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: _busy || live ? null : _connect,
+                        child: Text(_busy ? 'Linking…' : 'Connect'),
                       ),
                     ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: live ? _disconnect : null,
+                        child: const Text('Disconnect'),
+                      ),
+                    ),
+                  ],
+                ),
+                if (_status != null) ...[
+                  const SizedBox(height: 12),
+                  Text(_status!, style: Theme.of(context).textTheme.bodySmall),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        FadeUp(
+          delay: const Duration(milliseconds: 80),
+          child: AppPanel(
+            accent: live ? MomentumColors.accent : null,
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: MetricReadout(
+                        label: 'Speed',
+                        value: _speedKph?.toString() ?? '—',
+                        unit: 'km/h',
+                      ),
+                    ),
+                    Container(width: 1, height: 56, color: MomentumColors.hairline),
+                    const SizedBox(width: 18),
+                    Expanded(
+                      child: MetricReadout(
+                        label: 'Engine',
+                        value: _rpm?.toStringAsFixed(0) ?? '—',
+                        unit: 'rpm',
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                _barRow('Load', _engineLoadPct, 100, '%'),
+                const SizedBox(height: 12),
+                _barRow('Throttle', _throttlePct, 100, '%'),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: MetricReadout(
+                        compact: true,
+                        label: 'Coolant',
+                        value: _coolantTempC?.toStringAsFixed(0) ?? '—',
+                        unit: '°C',
+                      ),
+                    ),
+                    Expanded(
+                      child: MetricReadout(
+                        compact: true,
+                        label: 'Intake',
+                        value: _intakeTempC?.toStringAsFixed(0) ?? '—',
+                        unit: '°C',
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                ListenableBuilder(
+                  listenable: LocationStore.instance,
+                  builder: (context, _) {
+                    final gps = LocationStore.instance;
+                    return MetricReadout(
+                      compact: true,
+                      label: 'GPS speed',
+                      value: gps.speedKph?.toString() ?? '—',
+                      unit: gps.error != null ? 'off' : 'km/h',
+                    );
+                  },
+                ),
+                const SizedBox(height: 4),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () => Navigator.of(context).push<void>(
+                      fadeSlidePageRoute(const ObdSensorsScreen()),
+                    ),
+                    style: TextButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      minimumSize: const Size(0, 36),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text('Sensors'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        ListenableBuilder(
+          listenable: ObdLiveStore.instance,
+          builder: (context, _) {
+            final notices = ObdLiveStore.instance.notices;
+            final alert = notices.isNotEmpty;
+            return AnimatedContainer(
+              duration: const Duration(milliseconds: 280),
+              curve: Curves.easeOutCubic,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              decoration: BoxDecoration(
+                color: alert ? const Color(0xFF3A1612) : MomentumColors.surface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: alert ? MomentumColors.bad.withValues(alpha: 0.55) : MomentumColors.hairline,
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: LiveDot(live: alert, size: 8),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      !live
+                          ? 'Connect to hear from the car'
+                          : notices.isEmpty
+                              ? 'All quiet'
+                              : notices.join('\n'),
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        height: 1.35,
+                        color: alert ? MomentumColors.bad : MomentumColors.paper,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    _rideSession != null ? 'RECORDING' : 'IDLE',
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
                 ],
               ),
-            ),
-          ),
+            );
+          },
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          child: Card(
-            color: _harshBraking
-                ? Theme.of(context).colorScheme.errorContainer
-                : null,
-            child: ListTile(
-              leading: Icon(
-                _harshBraking
-                    ? Icons.warning_amber_rounded
-                    : Icons.monitor_heart_outlined,
-                color: _harshBraking
-                    ? Theme.of(context).colorScheme.onErrorContainer
-                    : null,
-              ),
-              title: Text(
-                _harshBraking ? 'Harsh braking detected' : 'Braking monitor',
-                style: _harshBraking
-                    ? Theme.of(context).textTheme.titleSmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onErrorContainer,
-                        fontWeight: FontWeight.w700,
-                      )
-                    : null,
-              ),
-              subtitle: Text(
-                'Estimated from speed drop rate between consecutive speed updates.',
-                style: _harshBraking
-                    ? Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Theme.of(context).colorScheme.onErrorContainer,
-                      )
-                    : null,
-              ),
-            ),
+        const SizedBox(height: 18),
+        const SectionLabel('Bus'),
+        const SizedBox(height: 8),
+        Container(
+          height: 168,
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          decoration: BoxDecoration(
+            color: const Color(0xFF08090B),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: MomentumColors.hairline),
           ),
-        ),
-        const Padding(
-          padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: Text(
-              'Raw from device',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-          ),
-        ),
-        SizedBox(
-          height: 220,
-          child: Container(
-            margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              border: Border.all(
-                color: Theme.of(context).colorScheme.outlineVariant,
-              ),
-              borderRadius: BorderRadius.circular(8),
-              color: Theme.of(
-                context,
-              ).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-            ),
-            child: _log.isEmpty
-                ? const Center(child: Text('No data yet — connect above.'))
-                : ListView.builder(
-                    reverse: true,
-                    itemCount: _log.length,
-                    itemBuilder: (_, i) {
-                      final line = _log[_log.length - 1 - i];
-                      return SelectableText(
+          child: _log.isEmpty
+              ? const Center(
+                  child: Text(
+                    'Waiting for frames',
+                    style: TextStyle(color: MomentumColors.muted, fontSize: 13),
+                  ),
+                )
+              : ListView.builder(
+                  reverse: true,
+                  itemCount: _log.length,
+                  itemBuilder: (_, i) {
+                    final line = _log[_log.length - 1 - i];
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: Text(
                         line,
                         style: const TextStyle(
                           fontFamily: 'monospace',
                           fontSize: 11,
+                          color: Color(0xFF9AA38C),
+                          height: 1.35,
                         ),
-                      );
-                    },
-                  ),
-          ),
+                      ),
+                    );
+                  },
+                ),
         ),
+      ],
+    ),
+    );
+  }
+
+  Widget _barRow(String label, double? value, double max, String unit) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            SectionLabel(label),
+            const Spacer(),
+            Text(
+              value == null ? '—' : '${value.toStringAsFixed(0)}$unit',
+              style: const TextStyle(
+                fontFeatures: [FontFeature.tabularFigures()],
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        ThinBar(value: value == null ? 0 : value / max),
       ],
     );
   }

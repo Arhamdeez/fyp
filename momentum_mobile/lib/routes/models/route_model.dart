@@ -210,10 +210,10 @@ enum LoadingPhase {
 extension LoadingPhaseLabel on LoadingPhase {
   String get message => switch (this) {
         LoadingPhase.idle => '',
-        LoadingPhase.locating => 'Finding location…',
-        LoadingPhase.fetchingInsights => 'Loading routes…',
-        LoadingPhase.fetchingWeather => 'Checking weather…',
-        LoadingPhase.analyzing => 'Almost ready…',
+        LoadingPhase.locating => 'Locating',
+        LoadingPhase.fetchingInsights => 'Fetching routes',
+        LoadingPhase.fetchingWeather => 'Reading weather',
+        LoadingPhase.analyzing => 'Scoring',
         LoadingPhase.done => '',
       };
 

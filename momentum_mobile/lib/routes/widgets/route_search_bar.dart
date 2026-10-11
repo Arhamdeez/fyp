@@ -91,7 +91,7 @@ class _RouteSearchBarState extends State<RouteSearchBar>
   Future<void> _openSearch({required bool isOrigin}) async {
     final result = await PlaceSearchScreen.show(
       context,
-      title: isOrigin ? 'Where from?' : 'Where to?',
+      title: isOrigin ? 'From' : 'To',
       initialQuery: isOrigin ? _originCtrl.text : _destCtrl.text,
       isOrigin: isOrigin,
     );
@@ -127,44 +127,21 @@ class _RouteSearchBarState extends State<RouteSearchBar>
       builder: (context, _) {
         final isLoading = _store.isLoading;
         return Container(
-          margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          margin: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: scheme.surfaceContainerLow.withValues(alpha: 0.55),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(
-              color: scheme.outlineVariant.withValues(alpha: 0.65),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: scheme.shadow.withValues(alpha: 0.05),
-                blurRadius: 10,
-                offset: const Offset(0, 3),
-              ),
-            ],
+            color: scheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: scheme.outline),
           ),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
+          child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  'Plan route',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.35,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 12),
-
-                // ── Origin box ───────────────────────────────────────────
                 _SearchField(
                   controller: _originCtrl,
                   focusNode: _originFocus,
-                  hint: 'Starting point',
-                  subtitle: 'Origin',
-                  accentColor: scheme.primary,
+                  hint: 'Current place',
+                  subtitle: 'From',
                   icon: Icons.trip_origin_rounded,
                   iconColor: scheme.primary,
                   onClear: () {
@@ -172,84 +149,48 @@ class _RouteSearchBarState extends State<RouteSearchBar>
                     _store.clearOrigin();
                   },
                   onTap: () => _openSearch(isOrigin: true),
-                  trailing: Tooltip(
-                    message: 'Use my location',
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(20),
-                      onTap: isLoading ? null : _useGps,
-                      child: Padding(
-                        padding: const EdgeInsets.all(6),
-                        child: Icon(
-                          Icons.my_location_rounded,
-                          size: 20,
-                          color: scheme.primary,
-                        ),
+                  trailing: IconButton(
+                    tooltip: 'Use location',
+                    onPressed: isLoading ? null : _useGps,
+                    icon: Icon(
+                      Icons.my_location_rounded,
+                      size: 18,
+                      color: scheme.primary,
+                    ),
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: AnimatedBuilder(
+                    animation: _swapAnim,
+                    builder: (_, child) => Transform.rotate(
+                      angle: _swapAnim.value * 3.14159,
+                      child: IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: const Icon(Icons.swap_vert_rounded, size: 20),
+                        color: scheme.onSurfaceVariant,
+                        tooltip: 'Swap',
+                        onPressed: isLoading ? null : _swap,
                       ),
                     ),
                   ),
                 ),
-
-                const SizedBox(height: 8),
-
-                // ── Connector + swap ─────────────────────────────────────
-                Row(
-                  children: [
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 6),
-                        child: Container(
-                          height: 1,
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              colors: [
-                                scheme.outlineVariant.withValues(alpha: 0.25),
-                                scheme.outlineVariant.withValues(alpha: 0.85),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    AnimatedBuilder(
-                      animation: _swapAnim,
-                      builder: (_, child) => Transform.rotate(
-                        angle: _swapAnim.value * 3.14159,
-                        child: IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.swap_vert_rounded),
-                          color: scheme.primary,
-                          tooltip: 'Swap origin & destination',
-                          onPressed: isLoading ? null : _swap,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-
-                const SizedBox(height: 8),
-
-                // ── Destination box ──────────────────────────────────────
                 _SearchField(
                   controller: _destCtrl,
                   focusNode: _destFocus,
-                  hint: 'Where are you going?',
-                  subtitle: 'Destination',
-                  accentColor: scheme.error,
-                  icon: Icons.location_on_rounded,
-                  iconColor: scheme.error,
+                  hint: 'Destination',
+                  subtitle: 'To',
+                  icon: Icons.place_outlined,
+                  iconColor: scheme.onSurfaceVariant,
                   onClear: () {
                     _destCtrl.clear();
                     _store.clearDest();
                   },
                   onTap: () => _openSearch(isOrigin: false),
                 ),
-
                 const SizedBox(height: 14),
-
-                // ── Get Routes button ────────────────────────────────────
                 _GetRoutesButton(
                   onPressed: isLoading ? null : _search,
-                  isLoading: isLoading,
                 ),
 
                 // ── Error snackbar inline ────────────────────────────────
@@ -262,7 +203,6 @@ class _RouteSearchBarState extends State<RouteSearchBar>
                 ],
               ],
             ),
-          ),
         );
       },
     );
@@ -279,7 +219,6 @@ class _SearchField extends StatelessWidget {
     required this.focusNode,
     required this.hint,
     required this.subtitle,
-    required this.accentColor,
     required this.icon,
     required this.iconColor,
     required this.onClear,
@@ -291,7 +230,6 @@ class _SearchField extends StatelessWidget {
   final FocusNode focusNode;
   final String hint;
   final String subtitle;
-  final Color accentColor;
   final IconData icon;
   final Color iconColor;
   final VoidCallback onClear;
@@ -301,117 +239,62 @@ class _SearchField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: scheme.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: accentColor.withValues(alpha: 0.35),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          subtitle.toUpperCase(),
+          style: Theme.of(context).textTheme.labelSmall,
         ),
-        boxShadow: [
-          BoxShadow(
-            color: scheme.shadow.withValues(alpha: 0.03),
-            blurRadius: 6,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(13),
-        child: IntrinsicHeight(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Container(
-                width: 4,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      accentColor,
-                      accentColor.withValues(alpha: 0.55),
-                    ],
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Icon(icon, size: 18, color: iconColor),
+            const SizedBox(width: 10),
+            Expanded(
+              child: TextField(
+                controller: controller,
+                focusNode: focusNode,
+                readOnly: true,
+                onTap: onTap,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
+                decoration: InputDecoration(
+                  hintText: hint,
+                  hintStyle: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                    color: scheme.onSurfaceVariant,
                   ),
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  filled: false,
+                  isDense: true,
+                  isCollapsed: true,
+                  contentPadding: EdgeInsets.zero,
                 ),
               ),
-              Expanded(
-                child: Padding(
-                  padding:
-                      const EdgeInsets.fromLTRB(12, 10, 10, 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        subtitle.toUpperCase(),
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.55,
-                          color: accentColor.withValues(alpha: 0.92),
-                        ),
+            ),
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: controller,
+              builder: (_, val, _) => val.text.isEmpty
+                  ? const SizedBox.shrink()
+                  : IconButton(
+                      onPressed: onClear,
+                      icon: Icon(
+                        Icons.close,
+                        size: 16,
+                        color: scheme.onSurfaceVariant,
                       ),
-                      const SizedBox(height: 4),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          Icon(icon, size: 20, color: iconColor),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: TextField(
-                              controller: controller,
-                              focusNode: focusNode,
-                              readOnly: true,
-                              onTap: onTap,
-                              style: const TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
-                              ),
-                              decoration: InputDecoration(
-                                hintText: hint,
-                                hintStyle: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w500,
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                                border: InputBorder.none,
-                                isDense: true,
-                                isCollapsed: true,
-                                contentPadding: EdgeInsets.zero,
-                                suffixIcon:
-                                    ValueListenableBuilder<TextEditingValue>(
-                                  valueListenable: controller,
-                                  builder: (_, val, _) => val.text.isEmpty
-                                      ? const SizedBox.shrink()
-                                      : InkWell(
-                                          onTap: onClear,
-                                          borderRadius:
-                                              BorderRadius.circular(16),
-                                          child: Padding(
-                                            padding: const EdgeInsets.all(4),
-                                            child: Icon(
-                                              Icons.cancel_rounded,
-                                              size: 18,
-                                              color: scheme.onSurfaceVariant,
-                                            ),
-                                          ),
-                                        ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          trailing ?? const SizedBox.shrink(),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
+                    ),
+            ),
+            trailing ?? const SizedBox.shrink(),
+          ],
         ),
-      ),
+      ],
     );
   }
 }
@@ -421,10 +304,9 @@ class _SearchField extends StatelessWidget {
 // ─────────────────────────────────────────────────────────────────────────────
 
 class _GetRoutesButton extends StatefulWidget {
-  const _GetRoutesButton({required this.onPressed, required this.isLoading});
+  const _GetRoutesButton({required this.onPressed});
 
   final VoidCallback? onPressed;
-  final bool isLoading;
 
   @override
   State<_GetRoutesButton> createState() => _GetRoutesButtonState();
@@ -479,40 +361,25 @@ class _GetRoutesButtonState extends State<_GetRoutesButton>
             borderRadius: BorderRadius.circular(12),
           ),
           child: Center(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 250),
-              child: widget.isLoading
-                  ? SizedBox(
-                      key: const ValueKey('loading'),
-                      width: 22,
-                      height: 22,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.5,
-                        color: scheme.onPrimary,
-                      ),
-                    )
-                  : Row(
-                      key: const ValueKey('label'),
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.alt_route_rounded,
-                          size: 20,
-                          color:
-                              enabled ? scheme.onPrimary : scheme.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Get Routes',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                            color: enabled ? scheme.onPrimary : scheme.onSurfaceVariant,
-                            letterSpacing: 0.3,
-                          ),
-                        ),
-                      ],
-                    ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.alt_route_rounded,
+                  size: 20,
+                  color: enabled ? scheme.onPrimary : scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'Find routes',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: enabled ? scheme.onPrimary : scheme.onSurfaceVariant,
+                    letterSpacing: 0.3,
+                  ),
+                ),
+              ],
             ),
           ),
         ),

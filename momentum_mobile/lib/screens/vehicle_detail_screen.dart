@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 import '../api/momentum_api.dart';
 import '../features/vehicle/domain/entities/vehicle.dart';
-import '../motion/app_motion.dart';
+import '../theme/momentum_theme.dart';
+import '../ui/app_chrome.dart';
+import '../ui/momentum_mark.dart';
 import 'dart:math' as math;
+
+import 'tabs/recommendations_tab.dart';
 
 class VehicleDetailScreen extends StatefulWidget {
   const VehicleDetailScreen({super.key, required this.vehicle, required this.api});
@@ -26,7 +30,6 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
   }
 
   Future<void> _loadData() async {
-    setState(() => _loading = true);
     try {
       if (widget.vehicle.id.startsWith('local')) {
         // Skip remote fetch for local-only vehicles
@@ -53,24 +56,32 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final v = widget.vehicle;
 
     return Scaffold(
       appBar: AppBar(
         title: Text(v.model),
         actions: [
+          TextButton(
+            onPressed: () => openVehicleShop(
+              context,
+              api: widget.api,
+              vehicle: widget.vehicle,
+            ),
+            child: const Text('Shop'),
+          ),
           IconButton(
-            icon: const Icon(Icons.refresh),
+            icon: const Icon(Icons.refresh, color: MomentumColors.muted),
             onPressed: _loadData,
           ),
         ],
       ),
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : RefreshIndicator(
+          ? const MomentumLoading()
+          : AppRefresh(
               onRefresh: _loadData,
               child: ListView(
+                physics: AppRefresh.scrollPhysics,
                 padding: const EdgeInsets.all(16),
                 children: [
                   _buildHeader(context, v),
@@ -90,90 +101,63 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
   }
 
   Widget _buildHeader(BuildContext context, Vehicle v) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [scheme.primary, scheme.tertiary],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(24),
-        boxShadow: [
-          BoxShadow(
-            color: scheme.primary.withOpacity(0.3),
-            blurRadius: 12,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
+    return AppPanel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    v.model,
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                          color: scheme.onPrimary,
-                          fontWeight: FontWeight.bold,
-                        ),
-                  ),
-                  Text(
-                    '${v.year} · ${v.type.toUpperCase()}',
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: scheme.onPrimary.withOpacity(0.8),
-                        ),
-                  ),
-                ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(v.model, style: Theme.of(context).textTheme.headlineSmall),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${v.year}  ·  ${v.type.toUpperCase()}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(
-                  color: scheme.onPrimary.withOpacity(0.2),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  'ID: ${v.id.substring(math.max(0, v.id.length - 6))}',
-                  style: TextStyle(color: scheme.onPrimary, fontWeight: FontWeight.w500),
-                ),
+              Text(
+                v.id.substring(math.max(0, v.id.length - 6)),
+                style: Theme.of(context).textTheme.labelSmall,
               ),
             ],
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 18),
+          ThinBar(value: v.health.clamp(0.0, 1.0)),
+          const SizedBox(height: 16),
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              _buildHeaderStat(context, 'Health', '${(v.health * 100).toInt()}%', Icons.favorite),
-              _buildHeaderStat(context, 'Avg', '${v.fuelAverage} L/100', Icons.local_gas_station),
-              _buildHeaderStat(context, 'Status', v.lastDrivingStatus, Icons.speed),
+              Expanded(
+                child: MetricReadout(
+                  compact: true,
+                  label: 'Health',
+                  value: '${(v.health * 100).toInt()}',
+                  unit: '%',
+                ),
+              ),
+              Expanded(
+                child: MetricReadout(
+                  compact: true,
+                  label: 'Average',
+                  value: '${v.fuelAverage}',
+                  unit: 'L/100',
+                ),
+              ),
+              Expanded(
+                child: MetricReadout(
+                  compact: true,
+                  label: 'Status',
+                  value: v.lastDrivingStatus,
+                ),
+              ),
             ],
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildHeaderStat(BuildContext context, String label, String value, IconData icon) {
-    final scheme = Theme.of(context).colorScheme;
-    return Column(
-      children: [
-        Icon(icon, color: scheme.onPrimary, size: 20),
-        const SizedBox(height: 4),
-        Text(
-          value,
-          style: TextStyle(color: scheme.onPrimary, fontWeight: FontWeight.bold, fontSize: 16),
-        ),
-        Text(
-          label,
-          style: TextStyle(color: scheme.onPrimary.withOpacity(0.7), fontSize: 12),
-        ),
-      ],
     );
   }
 
@@ -228,7 +212,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: scheme.outlineVariant.withOpacity(0.5)),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.5)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -253,7 +237,6 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
   }
 
   Widget _buildMaintenanceSection(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -295,7 +278,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
         leading: Container(
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: color.withOpacity(0.1),
+            color: color.withValues(alpha: 0.12),
             shape: BoxShape.circle,
           ),
           child: Icon(icon, color: color, size: 24),
@@ -305,7 +288,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
         trailing: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
           decoration: BoxDecoration(
-            color: color.withOpacity(0.1),
+            color: color.withValues(alpha: 0.12),
             borderRadius: BorderRadius.circular(12),
           ),
           child: Text(
@@ -336,7 +319,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
             child: ListView.separated(
               padding: const EdgeInsets.all(16),
               itemCount: _samples.length,
-              separatorBuilder: (_, __) => const Divider(height: 1),
+              separatorBuilder: (_, _) => const Divider(height: 1),
               itemBuilder: (context, index) {
                 final s = _samples[index];
                 return Padding(
@@ -373,7 +356,6 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
   }
 
   Widget _buildObdSection(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     if (_samples.isEmpty) return const SizedBox();
     
     final last = _samples.last;
@@ -402,7 +384,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
       width: (MediaQuery.of(context).size.width - 44) / 2,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: scheme.secondaryContainer.withOpacity(0.3),
+        color: scheme.secondaryContainer.withValues(alpha: 0.3),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: scheme.secondaryContainer),
       ),
@@ -414,7 +396,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(label, style: TextStyle(fontSize: 10, color: scheme.onSecondaryContainer.withOpacity(0.7))),
+                Text(label, style: TextStyle(fontSize: 10, color: scheme.onSecondaryContainer.withValues(alpha: 0.7))),
                 Text(value, style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: scheme.onSecondaryContainer)),
               ],
             ),

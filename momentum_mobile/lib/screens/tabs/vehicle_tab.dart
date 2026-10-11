@@ -7,7 +7,11 @@ import 'package:http/http.dart' as http;
 import '../../api/momentum_api.dart';
 import '../../features/vehicle/domain/entities/vehicle.dart';
 import '../../motion/app_motion.dart';
+import '../../theme/momentum_theme.dart';
+import '../../ui/app_chrome.dart';
+import '../../ui/momentum_mark.dart';
 import '../vehicle_detail_screen.dart';
+import 'recommendations_tab.dart';
 import 'vehicle_card.dart';
 import '../../features/vehicle/data/local_vehicle_store.dart';
 
@@ -30,49 +34,80 @@ class _VehicleTabState extends State<VehicleTab> {
     _refreshVehicles();
   }
 
-  Future<void> _refreshVehicles({bool silent = false}) async {
-    if (!context.mounted) return;
-    if (!silent) setState(() => _loading = true);
-
-    try {
-      final List<Vehicle> local = await LocalVehicleStore.instance.getVehicles();
-      List<Vehicle> remote = [];
-      
-      try {
-        final List<dynamic> raw = await widget.api.vehicles();
-        remote = raw.map((e) => Vehicle.fromMap(e as Map<String, dynamic>)).toList();
-      } catch (e) {
-        debugPrint('Remote fetch failed (probably offline): $e');
-      }
-
-      // Merge and remove duplicates by ID
-      final Map<String, Vehicle> merged = {};
-      for (var v in local) { merged[v.id] = v; }
-      for (var v in remote) { merged[v.id] = v; }
-      
-      final List<Vehicle> list = merged.values.toList();
-      
-      // Ensure we have at least 1 demo vehicle if empty
-      if (list.isEmpty) {
-        list.add(Vehicle.fromMap(MomentumApi.dummyVehicles().first as Map<String, dynamic>));
-      }
-
-      if (mounted) {
-        setState(() {
-          _vehicles = list;
-          _loading = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          if (!silent) _loading = false;
-        });
-        if (!silent) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e')));
-        }
-      }
+  List<Vehicle> _mergeVehicles({
+    required List<Vehicle> shown,
+    required List<Vehicle> local,
+    required List<Vehicle> remote,
+    bool placeholderIfEmpty = false,
+  }) {
+    final merged = <String, Vehicle>{};
+    for (final v in shown) {
+      if (v.id.isNotEmpty) merged[v.id] = v;
     }
+    for (final v in local) {
+      if (v.id.isNotEmpty) merged[v.id] = v;
+    }
+    for (final v in remote) {
+      if (v.id.isNotEmpty) merged[v.id] = v;
+    }
+    final list = merged.values.toList();
+    final hasReal = list.any((v) => !MomentumApi.isOfflineDemoVehicleId(v.id));
+    if (hasReal) {
+      list.removeWhere((v) => MomentumApi.isOfflineDemoVehicleId(v.id));
+    } else if (list.isEmpty && placeholderIfEmpty) {
+      list.add(Vehicle.fromMap(MomentumApi.dummyVehicles().first as Map<String, dynamic>));
+    }
+    return list;
+  }
+
+  Future<void> _refreshVehicles() async {
+    if (!mounted) return;
+
+    List<Vehicle> local = const [];
+    try {
+      local = await LocalVehicleStore.instance.getVehicles();
+    } catch (e) {
+      debugPrint('Local garage read failed: $e');
+    }
+    if (!mounted) return;
+    // Paint saved cars immediately. The server round-trip must not hold the page.
+    setState(() {
+      _vehicles = _mergeVehicles(shown: _vehicles, local: local, remote: const []);
+      _loading = false;
+    });
+
+    List<Vehicle> remote = const [];
+    try {
+      final List<dynamic> raw = await widget.api.vehicles();
+      remote = raw.map((e) {
+        final map = e is Map<String, dynamic> ? e : Map<String, dynamic>.from(e as Map);
+        return Vehicle.fromMap(map);
+      }).where((v) => v.id.isNotEmpty).toList();
+    } catch (e) {
+      debugPrint('Remote fetch failed (probably offline): $e');
+      if (!mounted) return;
+      if (_vehicles.isEmpty) {
+        setState(() {
+          _vehicles = _mergeVehicles(
+            shown: _vehicles,
+            local: local,
+            remote: const [],
+            placeholderIfEmpty: true,
+          );
+        });
+      }
+      return;
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _vehicles = _mergeVehicles(
+        shown: _vehicles,
+        local: local,
+        remote: remote,
+        placeholderIfEmpty: true,
+      );
+    });
   }
 
   void _upsertVehicleInState(Vehicle vehicle) {
@@ -101,7 +136,10 @@ class _VehicleTabState extends State<VehicleTab> {
       if (c != null && c >= 400 && c < 500) {
         return 'Could not add: ${e.message}';
       }
-      return 'Could not reach server — ${e.message}';
+      if (c != null) return 'Server error (${e.statusCode}): ${e.message}';
+      return e.message.startsWith('Could not reach') || e.message.startsWith('Request timed')
+          ? e.message
+          : 'Could not reach server — ${e.message}';
     }
     if (e is TimeoutException) {
       return 'Request timed out — check Wi‑Fi and that the API server is running.';
@@ -149,15 +187,21 @@ class _VehicleTabState extends State<VehicleTab> {
           type: vType,
           year: vYear,
         );
-        // Keep a local copy so the garage updates even if GET /vehicles fails next
-        // (timeouts, flaky Wi‑Fi, token issues). Otherwise the new row can vanish.
-        final vehicle = Vehicle.fromMap(created);
-        if (vehicle.id.isNotEmpty) {
-          await LocalVehicleStore.instance.saveVehicle(vehicle);
-          _upsertVehicleInState(vehicle);
+        var vehicle = Vehicle.fromMap(created);
+        if (vehicle.id.isEmpty) {
+          vehicle = vehicle.withId('local-${DateTime.now().millisecondsSinceEpoch}');
         }
-        // Silent refresh avoids a full-screen spinner and waits less on a slow/dead API.
-        await _refreshVehicles(silent: true);
+        if (vehicle.model == 'Unknown Model') {
+          vehicle = Vehicle(
+            id: vehicle.id,
+            model: vModel,
+            type: vType,
+            year: vYear,
+            lastDrivenAt: DateTime.now(),
+          );
+        }
+        await LocalVehicleStore.instance.saveVehicle(vehicle);
+        _upsertVehicleInState(vehicle);
       } catch (e) {
         if (_shouldSaveVehicleLocallyOnError(e)) {
           final localV = Vehicle(
@@ -173,7 +217,7 @@ class _VehicleTabState extends State<VehicleTab> {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: Text(
-                  '${_addVehicleErrorMessage(e)} Saved on this device; you can sync when the server is available.',
+                  'Saved ${vModel.isEmpty ? 'vehicle' : vModel} on this device. ${_addVehicleErrorMessage(e)}',
                 ),
               ),
             );
@@ -183,7 +227,6 @@ class _VehicleTabState extends State<VehicleTab> {
             SnackBar(content: Text(_addVehicleErrorMessage(e))),
           );
         }
-        await _refreshVehicles(silent: true);
       }
     }
   }
@@ -214,69 +257,99 @@ class _VehicleTabState extends State<VehicleTab> {
         debugPrint('Failed to delete from server (offline): $e');
       }
       
-      await _refreshVehicles(silent: true);
+      await _refreshVehicles();
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-
     return Scaffold(
       body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : RefreshIndicator(
-              onRefresh: () => _refreshVehicles(silent: true),
+          ? const MomentumLoading()
+          : AppRefresh(
+              onRefresh: _refreshVehicles,
               child: ListView(
-                padding: const EdgeInsets.all(16),
+                physics: AppRefresh.scrollPhysics,
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 40),
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'My Garage',
-                            style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
+                  FadeUp(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const SectionLabel('Collection'),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Garage',
+                                style: Theme.of(context).textTheme.headlineMedium,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                _vehicles.length == 1
+                                    ? 'One vehicle'
+                                    : '${_vehicles.length} vehicles',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
                           ),
-                          Text(
-                            'You have ${_vehicles.length} active vehicles',
-                            style: TextStyle(color: scheme.onSurfaceVariant),
+                        ),
+                        FilledButton(
+                          onPressed: _addVehicleDialog,
+                          child: const Text('Add'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  ..._vehicles.asMap().entries.map(
+                        (e) => FadeUp(
+                          delay: Duration(milliseconds: 40 * e.key),
+                          child: VehicleCard(
+                            vehicle: e.value,
+                            onTap: () => Navigator.push(
+                              context,
+                              fadeSlidePageRoute(
+                                VehicleDetailScreen(vehicle: e.value, api: widget.api),
+                              ),
+                            ),
+                            onShop: () => openVehicleShop(
+                              context,
+                              api: widget.api,
+                              vehicle: e.value,
+                            ),
+                            onDelete: () => _deleteVehicle(e.value),
+                          ),
+                        ),
+                      ),
+                  if (_vehicles.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 48),
+                      child: Column(
+                        children: [
+                          const Text(
+                            'Empty bay',
+                            style: TextStyle(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w600,
+                              color: MomentumColors.paper,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Add a car to start a local garage.',
+                            style: TextStyle(color: MomentumColors.muted),
+                          ),
+                          const SizedBox(height: 16),
+                          TextButton(
+                            onPressed: _addVehicleDialog,
+                            child: const Text('Add vehicle'),
                           ),
                         ],
                       ),
-                      IconButton.filledTonal(
-                        onPressed: _addVehicleDialog,
-                        icon: const Icon(Icons.add),
-                        tooltip: 'Add new vehicle',
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-                  ..._vehicles.map((v) => VehicleCard(
-                        vehicle: v,
-                        onTap: () => Navigator.push(
-                          context,
-                          fadeSlidePageRoute(VehicleDetailScreen(vehicle: v, api: widget.api)),
-                        ),
-                        onDelete: () => _deleteVehicle(v),
-                      )),
-                  if (_vehicles.isEmpty)
-                    Center(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 40),
-                        child: Column(
-                          children: [
-                            Icon(Icons.directions_car_filled_outlined, size: 64, color: scheme.outline),
-                            const SizedBox(height: 16),
-                            const Text('No vehicles added yet'),
-                            TextButton(onPressed: _addVehicleDialog, child: const Text('Add your first vehicle')),
-                          ],
-                        ),
-                      ),
                     ),
-                  const SizedBox(height: 40),
                 ],
               ),
             ),

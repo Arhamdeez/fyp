@@ -17,14 +17,7 @@ String momentumApiBaseUrl() {
     'MOMENTUM_API_BASE',
     defaultValue: '',
   );
-  if (fromEnv.isNotEmpty) {
-    // Remove all whitespace so typos like "http:// 192.168..." still work.
-    var base = fromEnv.trim().replaceAll(RegExp(r'\s+'), '');
-    if (!base.endsWith('/api')) {
-      base = base.endsWith('/') ? '${base}api' : '$base/api';
-    }
-    return base.replaceAll(RegExp(r'/+$'), '');
-  }
+  if (fromEnv.isNotEmpty) return normalizeApiBaseUrl(fromEnv);
 
   const defaultPort = 5001;
   if (kIsWeb) return 'http://127.0.0.1:$defaultPort/api';
@@ -52,4 +45,23 @@ String googleWeatherApiKey() {
   if (primary.trim().isNotEmpty) return primary.trim();
   const alt = String.fromEnvironment('WEATHER_API_KEY', defaultValue: '');
   return alt.trim();
+}
+
+/// Turns a typed address into the base the app calls.
+/// `192.168.1.20:5001` and `http://192.168.1.20:5001` both become
+/// `http://192.168.1.20:5001/api`.
+String normalizeApiBaseUrl(String raw) {
+  var base = raw.trim().replaceAll(RegExp(r'\s+'), '');
+  if (base.isEmpty) return '';
+  if (!base.contains('://')) base = 'http://$base';
+  base = base.replaceAll(RegExp(r'/+$'), '');
+  if (!base.endsWith('/api')) base = '$base/api';
+  return base;
+}
+
+bool isApiBaseUrl(String normalized) {
+  final uri = Uri.tryParse(normalized);
+  if (uri == null) return false;
+  if (uri.scheme != 'http' && uri.scheme != 'https') return false;
+  return uri.host.isNotEmpty && uri.port > 0;
 }

@@ -1,18 +1,20 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:http/http.dart' as http;
 
 import '../config.dart';
 
-/// Default for reads and background calls (fail faster than the old 25s wait).
-const Duration _kHttpTimeout = Duration(seconds: 12);
+/// Fail fast when the API host is unreachable so screens are not stuck on a spinner.
+const Duration _kHttpTimeout = Duration(seconds: 4);
 
-/// Writes like add-vehicle: short wait so the UI does not hang on a dead host.
-const Duration _kHttpWriteTimeout = Duration(seconds: 7);
+/// Writes like add-vehicle. Still short — a dead host must not freeze the garage.
+const Duration _kHttpWriteTimeout = Duration(seconds: 6);
 
-String _sanitizeBaseUrl(String raw) => raw.trim().replaceAll(RegExp(r'\s+'), '');
+/// After one connection failure, later calls skip the wait until this elapses.
+const Duration _kDownCooldown = Duration(seconds: 12);
 
 class ApiException implements Exception {
   ApiException(this.message, {this.statusCode});
@@ -23,10 +25,18 @@ class ApiException implements Exception {
 }
 
 class MomentumApi {
-  MomentumApi({String? baseUrl}) : baseUrl = _sanitizeBaseUrl(baseUrl ?? momentumApiBaseUrl());
+  MomentumApi({String? baseUrl}) : baseUrl = normalizeApiBaseUrl(baseUrl ?? momentumApiBaseUrl());
 
-  final String baseUrl;
+  String baseUrl;
   String? bearerToken;
+
+  void setBaseUrl(String value) {
+    baseUrl = normalizeApiBaseUrl(value);
+    _downUntil = null;
+  }
+
+  DateTime? _downUntil;
+  Future<List<dynamic>>? _vehiclesInFlight;
 
   /// Legacy fixed id (still treated as demo via [isOfflineDemoVehicleId]).
   static const String demoVehicleId = 'local-demo-vehicle';
@@ -66,16 +76,43 @@ class MomentumApi {
         if (bearerToken != null) 'Authorization': 'Bearer $bearerToken',
       };
 
+  Map<String, dynamic> _asJsonMap(Object? raw) {
+    if (raw is Map<String, dynamic>) return raw;
+    if (raw is Map) return Map<String, dynamic>.from(raw);
+    throw ApiException('Unexpected response from server.', statusCode: null);
+  }
+
   Future<Map<String, dynamic>> _jsonOrThrow(http.Response r) async {
+    Object? decoded;
+    if (r.body.isNotEmpty) {
+      try {
+        decoded = jsonDecode(r.body);
+      } catch (_) {
+        decoded = null;
+      }
+    }
     if (r.statusCode >= 200 && r.statusCode < 300) {
-      if (r.body.isEmpty) return {};
-      return jsonDecode(r.body) as Map<String, dynamic>;
+      if (decoded == null) return {};
+      if (decoded is Map) {
+        final m = _asJsonMap(decoded);
+        final inner = m['vehicle'] ?? m['data'];
+        if (inner is Map) return _asJsonMap(inner);
+        return m;
+      }
+      throw ApiException('Unexpected response from server.', statusCode: r.statusCode);
     }
     String msg = r.body;
-    try {
-      final m = jsonDecode(r.body) as Map<String, dynamic>;
-      msg = m['detail']?.toString() ?? m['message']?.toString() ?? r.body;
-    } catch (_) {}
+    if (decoded is Map) {
+      final m = _asJsonMap(decoded);
+      final detail = m['detail'] ?? m['message'];
+      if (detail is List && detail.isNotEmpty) {
+        msg = detail.first.toString();
+      } else if (detail != null) {
+        msg = detail.toString();
+      }
+    } else if (r.body.isEmpty) {
+      msg = 'Server returned HTTP ${r.statusCode}';
+    }
     throw ApiException(msg, statusCode: r.statusCode);
   }
 
@@ -97,16 +134,48 @@ class MomentumApi {
     return (m['token'] ?? m['access_token']) as String;
   }
 
-  Future<http.Response> _get(String path, {Duration? timeout}) =>
-      http.get(Uri.parse('$baseUrl$path'), headers: _headers).timeout(timeout ?? _kHttpTimeout);
+  Future<http.Response> _request(
+    Future<http.Response> Function() send, {
+    Duration? timeout,
+  }) async {
+    final down = _downUntil;
+    if (down != null && DateTime.now().isBefore(down)) {
+      throw ApiException('Could not reach server', statusCode: null);
+    }
+    try {
+      final response = await send().timeout(timeout ?? _kHttpTimeout);
+      _downUntil = null;
+      return response;
+    } on TimeoutException {
+      _downUntil = DateTime.now().add(_kDownCooldown);
+      throw ApiException('Request timed out — check network and API URL.', statusCode: null);
+    } on SocketException catch (e) {
+      _downUntil = DateTime.now().add(_kDownCooldown);
+      throw ApiException('Could not reach server — ${e.message}', statusCode: null);
+    } on http.ClientException catch (e) {
+      _downUntil = DateTime.now().add(_kDownCooldown);
+      throw ApiException('Could not reach server — ${e.message}', statusCode: null);
+    }
+  }
 
-  Future<http.Response> _post(String path, {Object? body, Duration? timeout}) => http
-      .post(
-        Uri.parse('$baseUrl$path'),
-        headers: _headers,
-        body: body is String ? body : (body != null ? jsonEncode(body) : null),
-      )
-      .timeout(timeout ?? _kHttpTimeout);
+  Future<http.Response> _get(String path, {Duration? timeout}) => _request(
+        () => http.get(Uri.parse('$baseUrl$path'), headers: _headers),
+        timeout: timeout,
+      );
+
+  Future<http.Response> _post(String path, {Object? body, Duration? timeout}) => _request(
+        () => http.post(
+          Uri.parse('$baseUrl$path'),
+          headers: _headers,
+          body: body is String ? body : (body != null ? jsonEncode(body) : null),
+        ),
+        timeout: timeout,
+      );
+
+  Future<http.Response> _delete(String path) => _request(
+        () => http.delete(Uri.parse('$baseUrl$path'), headers: _headers),
+        timeout: _kHttpWriteTimeout,
+      );
 
   static List<dynamic> _decodeVehicleList(Object? raw) {
     if (raw is List<dynamic>) return raw;
@@ -114,13 +183,18 @@ class MomentumApi {
     return const [];
   }
 
-  Future<List<dynamic>> vehicles() async {
-    late final http.Response r;
-    try {
-      r = await _get('/vehicles');
-    } on TimeoutException {
-      throw ApiException('Request timed out — check network and API URL.', statusCode: null);
-    }
+  Future<List<dynamic>> vehicles() {
+    final current = _vehiclesInFlight;
+    if (current != null) return current;
+    final flight = _fetchVehicles();
+    _vehiclesInFlight = flight;
+    return flight.whenComplete(() {
+      if (identical(_vehiclesInFlight, flight)) _vehiclesInFlight = null;
+    });
+  }
+
+  Future<List<dynamic>> _fetchVehicles() async {
+    final r = await _get('/vehicles');
     Object? raw;
     try {
       raw = r.body.isEmpty ? const <dynamic>[] : jsonDecode(r.body);
@@ -155,15 +229,16 @@ class MomentumApi {
       );
     } on TimeoutException {
       throw ApiException('Request timed out — check network and API URL.', statusCode: null);
+    } on SocketException catch (e) {
+      throw ApiException('Could not reach server — ${e.message}', statusCode: null);
+    } on http.ClientException catch (e) {
+      throw ApiException('Could not reach server — ${e.message}', statusCode: null);
     }
     return _jsonOrThrow(r);
   }
 
   Future<void> deleteVehicle(String vehicleId) async {
-    final r = await http.delete(
-      Uri.parse('$baseUrl/vehicles/$vehicleId'),
-      headers: _headers,
-    ).timeout(_kHttpWriteTimeout);
+    final r = await _delete('/vehicles/$vehicleId');
     if (r.statusCode >= 200 && r.statusCode < 300) return;
     throw ApiException('Failed to delete vehicle: ${r.body}', statusCode: r.statusCode);
   }
@@ -322,7 +397,7 @@ class MomentumApi {
     late final http.Response r;
     try {
       r = await _get('/recommendations/maintenance/$id');
-    } on TimeoutException {
+    } catch (_) {
       return const [];
     }
     Object? raw;

@@ -1,13 +1,16 @@
 import 'package:flutter/material.dart';
 
 import '../api/momentum_api.dart';
-import '../motion/app_motion.dart';
 import '../live/obd_live_store.dart';
 import '../session.dart';
+import '../theme/momentum_theme.dart';
+import '../motion/app_motion.dart';
+import 'settings_screen.dart';
+import '../ui/app_chrome.dart';
+import '../ui/momentum_mark.dart';
 import 'tabs/analysis_tab.dart';
 import 'tabs/dashboard_tab.dart';
 import 'tabs/obd_tab.dart';
-import 'tabs/recommendations_tab.dart';
 import 'tabs/routes_tab.dart';
 import 'tabs/vehicle_tab.dart';
 
@@ -23,135 +26,113 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int _index = 0;
-  late final List<Widget> _tabs;
 
-  @override
-  void initState() {
-    super.initState();
-    _tabs = <Widget>[
-      DashboardTab(api: widget.api, onNavigateToTab: (i) => setState(() => _index = i)),
-      VehicleTab(api: widget.api),
-      const ObdTab(),
-      AnalysisTab(api: widget.api),
-      RoutesTab(api: widget.api),
-      RecommendationsTab(api: widget.api),
-    ];
+  /// Built on first visit so hidden tabs do not start network, GPS, or Bluetooth work.
+  final List<Widget?> _pages = List<Widget?>.filled(5, null);
+
+  Widget _page(int i) {
+    final cached = _pages[i];
+    if (cached != null) return cached;
+    if (i != _index) return const SizedBox.shrink();
+    final page = switch (i) {
+      0 => DashboardTab(
+          api: widget.api,
+          onNavigateToTab: (next) => setState(() => _index = next),
+        ),
+      1 => VehicleTab(api: widget.api),
+      2 => const ObdTab(),
+      3 => const AnalysisTab(),
+      4 => RoutesTab(api: widget.api),
+      _ => const SizedBox.shrink(),
+    };
+    _pages[i] = page;
+    return page;
   }
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-
     return ListenableBuilder(
       listenable: ObdLiveStore.instance,
       builder: (context, _) {
         final obd = ObdLiveStore.instance;
         final obdLive = obd.elmConnected;
-        final statusText = obdLive ? 'OBD connected' : 'OBD not connected';
-        final statusIcon = obdLive ? Icons.bluetooth_connected : Icons.bluetooth_disabled;
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Momentum'),
+            titleSpacing: 20,
+            title: const Row(
+              children: [
+                MomentumMark(width: 34),
+                SizedBox(width: 10),
+                Text(
+                  'MOMENTUM',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 3.4,
+                  ),
+                ),
+              ],
+            ),
             actions: [
-              Center(
-                child: Container(
-                  margin: const EdgeInsets.only(right: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: obdLive ? scheme.primaryContainer : scheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: scheme.outlineVariant),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        statusIcon,
-                        size: 16,
-                        color: obdLive ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        statusText,
-                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                              color: obdLive ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
-                              fontWeight: FontWeight.w600,
-                            ),
-                      ),
-                    ],
-                  ),
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: StatusPill(
+                  live: obdLive,
+                  label: obdLive ? 'LIVE' : 'STANDBY',
                 ),
               ),
               IconButton(
-                tooltip: 'API base',
-                onPressed: () => showDialog<void>(
-                  context: context,
-                  builder: (ctx) => AlertDialog(
-                    title: const Text('Backend URL'),
-                    content: Text(
-                      '${widget.api.baseUrl}\n\n'
-                      'Override at build time:\n'
-                      'flutter run --dart-define=MOMENTUM_API_BASE=http://<pc-ip>:5001/api\n\n'
-                      'Android emulator → host: 10.0.2.2:5001',
-                    ),
-                    actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
-                  ),
-                ),
-                icon: const Icon(Icons.info_outline),
+                tooltip: 'Settings',
+                onPressed: () {
+                  Navigator.of(context).push<void>(
+                    fadeSlidePageRoute(SettingsScreen(api: widget.api)),
+                  );
+                },
+                icon: const Icon(Icons.settings_outlined, color: MomentumColors.muted),
               ),
             ],
           ),
           body: IndexedStack(
             index: _index,
-            children: [
-              for (var i = 0; i < _tabs.length; i++)
-                TabEntrance(
-                  active: _index == i,
-                  child: _tabs[i],
-                ),
-            ],
+            children: [for (var i = 0; i < _pages.length; i++) _page(i)],
           ),
-          bottomNavigationBar: NavigationBar(
-            selectedIndex: _index,
-            onDestinationSelected: (i) => setState(() => _index = i),
-            destinations: [
-              const NavigationDestination(
-                icon: Icon(Icons.dashboard_outlined),
-                selectedIcon: Icon(Icons.dashboard),
-                label: 'Home',
+          bottomNavigationBar: DecoratedBox(
+            decoration: const BoxDecoration(
+              border: Border(
+                top: BorderSide(color: MomentumColors.hairline),
               ),
-              const NavigationDestination(
-                icon: Icon(Icons.directions_car_outlined),
-                selectedIcon: Icon(Icons.directions_car),
-                label: 'Vehicle',
-              ),
-              NavigationDestination(
-                icon: Icon(
-                  obdLive ? Icons.bluetooth_connected : Icons.sensors_outlined,
-                  color: obdLive ? scheme.primary : null,
+            ),
+            child: NavigationBar(
+              selectedIndex: _index,
+              onDestinationSelected: (i) => setState(() => _index = i),
+              destinations: [
+                const NavigationDestination(
+                  icon: Icon(Icons.space_dashboard_outlined),
+                  selectedIcon: Icon(Icons.space_dashboard),
+                  label: 'Home',
                 ),
-                selectedIcon: Icon(
-                  obdLive ? Icons.bluetooth_connected : Icons.sensors,
-                  color: obdLive ? scheme.primary : null,
+                const NavigationDestination(
+                  icon: Icon(Icons.garage_outlined),
+                  selectedIcon: Icon(Icons.garage),
+                  label: 'Garage',
                 ),
-                label: 'OBD',
-              ),
-              const NavigationDestination(
-                icon: Icon(Icons.analytics_outlined),
-                selectedIcon: Icon(Icons.analytics),
-                label: 'Analysis',
-              ),
-              const NavigationDestination(
-                icon: Icon(Icons.route_outlined),
-                selectedIcon: Icon(Icons.route),
-                label: 'Routes',
-              ),
-              const NavigationDestination(
-                icon: Icon(Icons.recommend_outlined),
-                selectedIcon: Icon(Icons.recommend),
-                label: 'Shop',
-              ),
-            ],
+                NavigationDestination(
+                  icon: Icon(obdLive ? Icons.sensors : Icons.sensors_outlined),
+                  selectedIcon: const Icon(Icons.sensors),
+                  label: 'Live',
+                ),
+                const NavigationDestination(
+                  icon: Icon(Icons.ssid_chart_outlined),
+                  selectedIcon: Icon(Icons.ssid_chart),
+                  label: 'Drive',
+                ),
+                const NavigationDestination(
+                  icon: Icon(Icons.alt_route_outlined),
+                  selectedIcon: Icon(Icons.alt_route),
+                  label: 'Go',
+                ),
+              ],
+            ),
           ),
         );
       },

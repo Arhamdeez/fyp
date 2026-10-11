@@ -15,6 +15,19 @@ class RideSession {
   int _highRpmSamples = 0;
   double _loadSum = 0;
   int _loadPoints = 0;
+  double _loadMax = 0;
+
+  double _throttleSum = 0;
+  int _throttlePoints = 0;
+  double _throttleMax = 0;
+
+  double _coolantSum = 0;
+  int _coolantPoints = 0;
+  double _coolantMax = 0;
+
+  double _intakeSum = 0;
+  int _intakePoints = 0;
+  double _intakeMax = 0;
 
   DateTime _lastHardBrakeAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastHardAccelAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -28,8 +41,18 @@ class RideSession {
     int? speedKph,
     double? rpm,
     double? engineLoadPct,
+    double? throttlePct,
+    double? coolantTempC,
+    double? intakeTempC,
   }) {
-    if (speedKph == null && rpm == null && engineLoadPct == null) return;
+    if (speedKph == null &&
+        rpm == null &&
+        engineLoadPct == null &&
+        throttlePct == null &&
+        coolantTempC == null &&
+        intakeTempC == null) {
+      return;
+    }
 
     _samples++;
 
@@ -73,11 +96,43 @@ class RideSession {
     if (engineLoadPct != null) {
       _loadSum += engineLoadPct;
       _loadPoints++;
+      if (engineLoadPct > _loadMax) _loadMax = engineLoadPct;
     }
+
+    if (throttlePct != null) {
+      _throttleSum += throttlePct;
+      _throttlePoints++;
+      if (throttlePct > _throttleMax) _throttleMax = throttlePct;
+    }
+
+    if (coolantTempC != null) {
+      _coolantSum += coolantTempC;
+      _coolantPoints++;
+      if (coolantTempC > _coolantMax) _coolantMax = coolantTempC;
+    }
+
+    if (intakeTempC != null) {
+      _intakeSum += intakeTempC;
+      _intakePoints++;
+      if (intakeTempC > _intakeMax) _intakeMax = intakeTempC;
+    }
+  }
+
+  RideReadings _readings() {
+    return RideReadings(
+      maxThrottlePct: _throttlePoints == 0 ? null : _throttleMax,
+      avgThrottlePct: _throttlePoints == 0 ? null : _throttleSum / _throttlePoints,
+      maxCoolantC: _coolantPoints == 0 ? null : _coolantMax,
+      avgCoolantC: _coolantPoints == 0 ? null : _coolantSum / _coolantPoints,
+      maxIntakeC: _intakePoints == 0 ? null : _intakeMax,
+      avgIntakeC: _intakePoints == 0 ? null : _intakeSum / _intakePoints,
+      maxEngineLoadPct: _loadPoints == 0 ? null : _loadMax,
+    );
   }
 
   RideRecord finish({required DateTime endedAt, String? adapterLabel}) {
     final avgLoad = _loadPoints == 0 ? null : _loadSum / _loadPoints;
+    final readings = _readings();
 
     final verdict = RideRecord.computeVerdict(
       harshBrakingCount: _harshBrakes,
@@ -96,6 +151,7 @@ class RideSession {
       harshAccelCount: _hardAccels,
       highRpmSamples: _highRpmSamples,
       avgEngineLoadPct: avgLoad,
+      readings: readings,
     );
 
     return RideRecord(
@@ -111,6 +167,7 @@ class RideSession {
       avgEngineLoadPct: avgLoad,
       verdict: verdict,
       summaryLines: lines,
+      readings: readings,
     );
   }
 }

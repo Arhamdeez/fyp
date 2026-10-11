@@ -11,12 +11,16 @@ import '../../api/momentum_api.dart';
 import '../../motion/app_motion.dart';
 import '../../routes/models/route_model.dart';
 import '../../routes/models/saved_route.dart';
+import '../../routes/stores/corridor_store.dart';
 import '../../routes/stores/routes_store.dart';
 import '../../routes/widgets/empty_state.dart';
 import '../../routes/widgets/loading_sequence.dart';
 import '../../routes/widgets/route_card.dart';
 import '../../routes/widgets/route_detail_sheet.dart';
+import '../../routes/widgets/learned_routes_panel.dart';
 import '../../routes/widgets/route_search_bar.dart';
+import '../../theme/momentum_theme.dart';
+import '../../ui/app_chrome.dart';
 
 class RoutesTab extends StatefulWidget {
   const RoutesTab({super.key, required this.api});
@@ -57,41 +61,60 @@ class _RoutesTabState extends State<RoutesTab>
       builder: (context, _) {
         return Scaffold(
           backgroundColor: scheme.surface,
-          body: CustomScrollView(
-            physics: const BouncingScrollPhysics(
-              parent: AlwaysScrollableScrollPhysics(),
-            ),
+          body: AppRefresh(
+            onRefresh: () async {
+              await CorridorStore.instance.ensure();
+              await _store.init();
+              if (_store.canSearch) await _store.search(widget.api);
+            },
+            child: CustomScrollView(
+            physics: AppRefresh.scrollPhysics,
             slivers: [
-              // ── Collapsible header ──────────────────────────────────────
-              SliverAppBar(
-                pinned: true,
-                floating: false,
-                expandedHeight: 0,
-                backgroundColor: scheme.surface,
-                surfaceTintColor: Colors.transparent,
-                title: const _RoutesHeader(),
-                centerTitle: false,
-                actions: [
-                  if (_store.savedRoutes.isNotEmpty)
-                    IconButton(
-                      icon: const Icon(Icons.bookmark_rounded),
-                      tooltip: 'Saved routes',
-                      onPressed: () => _showSavedSheet(context),
-                    ),
-                ],
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 12, 4),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SectionLabel('Go'),
+                            SizedBox(height: 6),
+                            Text(
+                              'Routes',
+                              style: TextStyle(
+                                fontSize: 28,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.6,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_store.savedRoutes.isNotEmpty)
+                        IconButton(
+                          icon: const Icon(Icons.bookmark_border, color: MomentumColors.muted),
+                          tooltip: 'Saved',
+                          onPressed: () => _showSavedSheet(context),
+                        ),
+                    ],
+                  ),
+                ),
               ),
-
-              // ── Search bar ──────────────────────────────────────────────
               SliverToBoxAdapter(
                 child: RouteSearchBar(api: widget.api),
+              ),
+              const SliverToBoxAdapter(
+                child: LearnedRoutesPanel(),
               ),
 
               // ── Body content ────────────────────────────────────────────
               SliverToBoxAdapter(
                 child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 420),
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
+                  duration: const Duration(milliseconds: 220),
+                  layoutBuilder: (currentChild, previousChildren) =>
+                      currentChild ?? const SizedBox.shrink(),
                   transitionBuilder: (child, animation) =>
                       fadeSlideSwitcherChild(animation, child),
                   child: _buildBody(scheme),
@@ -101,6 +124,7 @@ class _RoutesTabState extends State<RoutesTab>
               // Bottom padding
               const SliverPadding(padding: EdgeInsets.only(bottom: 32)),
             ],
+          ),
           ),
         );
       },
@@ -139,10 +163,12 @@ class _RoutesTabState extends State<RoutesTab>
       );
     }
 
-    // First use / idle
-    return Padding(
-      key: const ValueKey('idle'),
-      padding: const EdgeInsets.only(top: 60),
+    if (CorridorStore.instance.routes.isNotEmpty) {
+      return const SizedBox.shrink(key: ValueKey('idle-quiet'));
+    }
+    return const Padding(
+      key: ValueKey('idle'),
+      padding: EdgeInsets.only(top: 12),
       child: EmptyState(
         type: EmptyStateType.firstUse,
         onRetry: null,
@@ -174,27 +200,6 @@ class _RoutesTabState extends State<RoutesTab>
 // ─────────────────────────────────────────────────────────────────────────────
 // _RoutesHeader
 // ─────────────────────────────────────────────────────────────────────────────
-
-class _RoutesHeader extends StatelessWidget {
-  const _RoutesHeader();
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Row(
-      children: [
-        Icon(Icons.alt_route_rounded, color: scheme.primary, size: 26),
-        const SizedBox(width: 12),
-        Text(
-          'Routes',
-          style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
-        ),
-      ],
-    );
-  }
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // _RouteResults
@@ -259,19 +264,16 @@ class _RouteResultsState extends State<_RouteResults>
       parent: _entrance,
       curve: Interval(delay, end, curve: Curves.easeOutCubic),
     );
-    return FadeTransition(
-      opacity: anim,
-      child: SlideTransition(
-        position: Tween<Offset>(
-          begin: const Offset(0.06, 0),
-          end: Offset.zero,
-        ).animate(anim),
-        child: RouteCard(
-          key: ValueKey(route.type),
-          route: route,
-          isSelected: widget.selectedRoute?.type == route.type,
-          onTap: () => widget.onTap(route),
-        ),
+    return SlideTransition(
+      position: Tween<Offset>(
+        begin: const Offset(0.08, 0),
+        end: Offset.zero,
+      ).animate(anim),
+      child: RouteCard(
+        key: ValueKey(route.type),
+        route: route,
+        isSelected: widget.selectedRoute?.type == route.type,
+        onTap: () => widget.onTap(route),
       ),
     );
   }
@@ -287,30 +289,14 @@ class _RouteResultsState extends State<_RouteResults>
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 6),
           child: Row(
             children: [
+              const SectionLabel('Options'),
+              const SizedBox(width: 10),
               Text(
-                '${routes.length} options',
+                '${routes.length}',
                 style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: scheme.onSurface,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: scheme.outlineVariant),
-                ),
-                child: Text(
-                  'Tap card',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    color: scheme.onSurfaceVariant,
-                  ),
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.onSurfaceVariant,
                 ),
               ),
             ],
@@ -360,13 +346,11 @@ class _SavedRoutesSheet extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 16),
+            const SectionLabel('Library'),
+            const SizedBox(height: 8),
             Text(
-              'Saved & Recent Routes',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-                color: scheme.onSurface,
-              ),
+              'Saved',
+              style: Theme.of(context).textTheme.headlineSmall,
             ),
             const SizedBox(height: 16),
             if (saved.isEmpty && recent.isEmpty)
@@ -374,7 +358,7 @@ class _SavedRoutesSheet extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(vertical: 24),
                 child: Center(
                   child: Text(
-                    'No saved routes.\nBookmark one from results.',
+                    'Nothing saved yet.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: scheme.onSurfaceVariant,
@@ -386,8 +370,8 @@ class _SavedRoutesSheet extends StatelessWidget {
             if (saved.isNotEmpty) ...[
               _SavedSectionHeader(
                 icon: Icons.bookmark_rounded,
-                label: 'Favourites',
-                color: scheme.secondary,
+                label: 'Pinned',
+                color: scheme.primary,
               ),
               const SizedBox(height: 8),
               for (final r in saved)
@@ -505,7 +489,7 @@ class _SavedRouteListTile extends StatelessWidget {
         ),
         subtitle: Text(
           route.lastEtaMinutes != null
-              ? 'ETA ~${route.lastEtaMinutes} min · ${route.lastDistanceKm?.toStringAsFixed(1) ?? '?'} km'
+              ? '${route.lastEtaMinutes} min  ·  ${route.lastDistanceKm?.toStringAsFixed(1) ?? '—'} km'
               : _formatDate(route.savedAt),
           style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
         ),

@@ -247,6 +247,53 @@ VehicleInsightResult? insightFromObdLive({required String displayName}) {
     details.add('Very high reported engine load.');
   }
 
+  if (o.checkEngineOn == true) {
+    score -= 28;
+    alerts.add(
+      VehicleAttention(
+        vehicleLabel: displayName,
+        title: 'Check engine is on',
+        detail: o.storedCodeCount != null && o.storedCodeCount! > 0
+            ? '${o.storedCodeCount} stored codes. Open Live, then the warning icon.'
+            : 'The lamp is on. Open Live, then the warning icon.',
+        isUrgent: true,
+        severityHint: 'High',
+      ),
+    );
+  }
+
+  final volts = o.batteryVolts;
+  if (volts != null && volts < 12.2) {
+    score -= 12;
+    alerts.add(
+      VehicleAttention(
+        vehicleLabel: displayName,
+        title: 'Battery is weak',
+        detail: '${volts.toStringAsFixed(1)} V while the adapter is connected.',
+        isUrgent: volts < 11.8,
+        severityHint: volts < 11.8 ? 'High' : 'Medium',
+      ),
+    );
+  }
+
+  final fuel = o.fuelLevelPct;
+  if (fuel != null && fuel <= 15) {
+    score -= 6;
+    alerts.add(
+      VehicleAttention(
+        vehicleLabel: displayName,
+        title: 'Fuel is low',
+        detail: '${fuel.toStringAsFixed(0)}% in the tank.',
+        isUrgent: fuel <= 8,
+      ),
+    );
+  }
+
+  final trim = o.longFuelTrimPct ?? o.shortFuelTrimPct;
+  if (trim != null && trim.abs() >= 15) {
+    details.add(trim > 0 ? 'Fuel trim is rich. The engine is adding fuel.' : 'Fuel trim is lean. The engine is pulling fuel.');
+  }
+
   if (details.isEmpty) {
     details.add('Live gauges within a reasonable envelope.');
   }

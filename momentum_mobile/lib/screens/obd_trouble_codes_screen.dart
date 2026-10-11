@@ -8,6 +8,8 @@ import 'package:flutter/material.dart';
 import '../motion/app_motion.dart';
 import '../obd/elm_connection.dart';
 import '../obd/obd_dtc_parse.dart';
+import '../ui/app_chrome.dart';
+import '../ui/momentum_mark.dart';
 
 class ObdTroubleCodesScreen extends StatefulWidget {
   const ObdTroubleCodesScreen({
@@ -219,7 +221,7 @@ class _ObdTroubleCodesScreenState extends State<ObdTroubleCodesScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Check engine · trouble codes'),
+        title: const Text('Trouble codes'),
         actions: [
           IconButton(
             tooltip: 'Refresh stored codes',
@@ -235,35 +237,12 @@ class _ObdTroubleCodesScreenState extends State<ObdTroubleCodesScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.dashboard_customize_outlined,
-                          color: scheme.primary,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            connected
-                                ? 'Mode 03 (stored DTCs). Live PID polling pauses until you leave this screen.'
-                                : 'Adapter disconnected — reconnect from OBD.',
-                            style: Theme.of(context).textTheme.bodyMedium,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
+            Text(
+              connected
+                  ? 'Stored codes from Mode 03. The live poll pauses here — the adapter stays awake.'
+                  : 'Adapter disconnected. Reconnect from Live.',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
-            const SizedBox(height: 14),
-            if (_busy) const LinearProgressIndicator(),
             const SizedBox(height: 14),
             if (_hint != null)
               Padding(
@@ -274,13 +253,21 @@ class _ObdTroubleCodesScreenState extends State<ObdTroubleCodesScreen> {
                 ),
               ),
             Expanded(
-              child: RefreshIndicator(
+              child: AppRefresh(
                 onRefresh: !_busy && connected
                     ? () => _readStoredDtcs(silentHints: false)
                     : () async {},
                 child: _codes.isEmpty
-                    ? ListView(
-                        physics: const AlwaysScrollableScrollPhysics(),
+                    ? _busy
+                        ? ListView(
+                            physics: AppRefresh.scrollPhysics,
+                            children: const [
+                              SizedBox(height: 48),
+                              MomentumLoading(caption: 'Waiting for adapter'),
+                            ],
+                          )
+                        : ListView(
+                        physics: AppRefresh.scrollPhysics,
                         children: [
                           const SizedBox(height: 44),
                           Center(
@@ -292,9 +279,7 @@ class _ObdTroubleCodesScreenState extends State<ObdTroubleCodesScreen> {
                           ),
                           const SizedBox(height: 16),
                           Text(
-                            _busy
-                                ? 'Waiting for adapter…'
-                                : 'No stored codes parsed from the last Mode 03 response.',
+                            'No stored codes parsed from the last Mode 03 response.',
                             textAlign: TextAlign.center,
                             style: Theme.of(context).textTheme.titleSmall?.copyWith(
                                   color: scheme.onSurfaceVariant,
@@ -311,7 +296,7 @@ class _ObdTroubleCodesScreenState extends State<ObdTroubleCodesScreen> {
                         ],
                       )
                     : ListView.separated(
-                        physics: const AlwaysScrollableScrollPhysics(),
+                        physics: AppRefresh.scrollPhysics,
                         padding: const EdgeInsets.only(bottom: 24),
                         itemBuilder: (_, i) {
                           final c = _codes[i];

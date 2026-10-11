@@ -4,6 +4,8 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../screens/route_weather_screen.dart';
+import '../models/detected_route.dart';
 import '../models/route_model.dart';
 import '../route_type_colors.dart';
 import '../services/maps_launcher.dart';
@@ -364,6 +366,35 @@ class RouteDetailSheet extends StatelessWidget {
                             borderRadius: BorderRadius.circular(12),
                           ),
                         ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton(
+                        onPressed: () {
+                          final store = RoutesStore.instance;
+                          if (store.originLat == null || store.destLat == null) {
+                            return;
+                          }
+                          RouteWeatherScreen.open(
+                            context,
+                            DetectedRoute(
+                              clusterId: 'search',
+                              originName: route.originName,
+                              destName: route.destName,
+                              originLat: store.originLat!,
+                              originLng: store.originLng!,
+                              destLat: store.destLat!,
+                              destLng: store.destLng!,
+                              tripCount: 1,
+                              daysSeen: 1,
+                              lastSeen: DateTime.now(),
+                              distanceKm: route.distanceKm,
+                            ),
+                          );
+                        },
+                        child: const Text('Route weather'),
                       ),
                     ),
                     const SizedBox(height: 10),

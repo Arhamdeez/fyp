@@ -34,6 +34,8 @@ class WeatherService {
       final o = await _fetchOpenWeatherMap(lat, lng);
       if (o != null) return o;
     }
+    final om = await _fetchOpenMeteo(lat, lng);
+    if (om != null) return om;
     return WeatherInfo.unavailable();
   }
 
@@ -195,5 +197,41 @@ class WeatherService {
       }
     }
     return null;
+  }
+
+  Future<WeatherInfo?> _fetchOpenMeteo(double lat, double lng) async {
+    try {
+      final uri = Uri.https('api.open-meteo.com', '/v1/forecast', {
+        'latitude': lat.toStringAsFixed(4),
+        'longitude': lng.toStringAsFixed(4),
+        'current': 'temperature_2m,weather_code,wind_speed_10m,precipitation',
+        'timezone': 'auto',
+        'wind_speed_unit': 'kmh',
+      });
+      final res = await http.get(uri).timeout(_timeout);
+      if (res.statusCode != 200) return null;
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      final current = body['current'] as Map<String, dynamic>? ?? {};
+      final code = (current['weather_code'] as num?)?.toInt() ?? 0;
+      final condition = switch (code) {
+        0 => 'Clear',
+        <= 3 => 'Cloud',
+        <= 48 => 'Fog',
+        <= 67 => 'Rain',
+        <= 77 => 'Snow',
+        <= 82 => 'Showers',
+        _ => 'Storm',
+      };
+      return WeatherInfo(
+        condition: condition,
+        description: condition,
+        iconCode: '$code',
+        tempC: (current['temperature_2m'] as num?)?.toDouble() ?? 0,
+        windKph: (current['wind_speed_10m'] as num?)?.toDouble() ?? 0,
+        rainMmPerHour: (current['precipitation'] as num?)?.toDouble() ?? 0,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 }

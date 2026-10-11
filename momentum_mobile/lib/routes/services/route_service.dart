@@ -86,7 +86,7 @@ class RouteService {
       _buildRoute(
         type: RouteType.fastest,
         title: 'Fastest',
-        subtitle: 'Shortest time',
+        subtitle: 'Least time',
         distanceKm: distanceKm * 1.0,
         baseEta: baseEta,
         trafficMultiplier: 1.0,
@@ -111,8 +111,8 @@ class RouteService {
       ),
       _buildRoute(
         type: RouteType.leastTraffic,
-        title: 'Less traffic',
-        subtitle: 'Fewer jams (estimate)',
+        title: 'Quieter',
+        subtitle: 'Fewer delays',
         distanceKm: distanceKm * 1.15,
         baseEta: (baseEta * 0.95).round(),
         trafficMultiplier: 0.4,

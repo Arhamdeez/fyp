@@ -5,6 +5,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../motion/app_motion.dart';
+import '../../ui/app_chrome.dart';
+import '../../ui/momentum_mark.dart';
 import '../models/place_suggestion.dart';
 import '../services/places_service.dart';
 import '../stores/routes_store.dart';
@@ -28,26 +31,12 @@ class PlaceSearchScreen extends StatefulWidget {
     bool isOrigin = false,
   }) {
     return Navigator.of(context).push<PlaceSuggestion>(
-      PageRouteBuilder(
-        pageBuilder: (context, animation, secondaryAnimation) => PlaceSearchScreen(
+      fadeSlidePageRoute(
+        PlaceSearchScreen(
           title: title,
           initialQuery: initialQuery,
           isOrigin: isOrigin,
         ),
-        transitionsBuilder: (context, anim, secondaryAnim, child) {
-          final curved =
-              CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
-          return FadeTransition(
-            opacity: curved,
-            child: SlideTransition(
-              position: Tween<Offset>(
-                begin: const Offset(0, 1),
-                end: Offset.zero,
-              ).animate(curved),
-              child: child,
-            ),
-          );
-        },
       ),
     );
   }
@@ -213,14 +202,22 @@ class _PlaceSearchScreenState extends State<PlaceSearchScreen> {
                 ],
               ),
             ),
-            if (_isLoading)
-              LinearProgressIndicator(minHeight: 2, color: scheme.primary),
-
             // ── Body ───────────────────────────────────────────────────
             Expanded(
-              child: _query.trim().length < 2
-                  ? _buildEmptyState(scheme)
-                  : _buildResults(scheme),
+              child: _isLoading
+                  ? const MomentumLoading(caption: 'Searching')
+                  : AppRefresh(
+                onRefresh: () async {
+                  if (_query.trim().length >= 2) {
+                    await _performSearch(_query);
+                  } else {
+                    await RoutesStore.instance.init();
+                  }
+                },
+                child: _query.trim().length < 2
+                    ? _buildEmptyState(scheme)
+                    : _buildResults(scheme),
+              ),
             ),
           ],
         ),
@@ -230,7 +227,7 @@ class _PlaceSearchScreenState extends State<PlaceSearchScreen> {
 
   Widget _buildEmptyState(ColorScheme scheme) {
     return ListView(
-      physics: const BouncingScrollPhysics(),
+      physics: AppRefresh.scrollPhysics,
       padding: const EdgeInsets.only(top: 8),
       children: [
         if (widget.isOrigin) ...[
@@ -329,24 +326,24 @@ class _PlaceSearchScreenState extends State<PlaceSearchScreen> {
 
   Widget _buildResults(ColorScheme scheme) {
     if (!_isLoading && _results.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.search_off_rounded,
-                size: 48, color: scheme.onSurfaceVariant.withValues(alpha: 0.5)),
-            const SizedBox(height: 16),
-            Text(
-              'No places found for "$_query"',
-              style: TextStyle(color: scheme.onSurfaceVariant),
-            ),
-          ],
-        ),
+      return ListView(
+        physics: AppRefresh.scrollPhysics,
+        children: [
+          const SizedBox(height: 80),
+          Icon(Icons.search_off_rounded,
+              size: 48, color: scheme.onSurfaceVariant.withValues(alpha: 0.5)),
+          const SizedBox(height: 16),
+          Text(
+            'No places found for "$_query"',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: scheme.onSurfaceVariant),
+          ),
+        ],
       );
     }
 
     return ListView.separated(
-      physics: const BouncingScrollPhysics(),
+      physics: AppRefresh.scrollPhysics,
       itemCount: _results.length,
       separatorBuilder: (context, index) => const Divider(height: 1, indent: 64),
       itemBuilder: (context, index) {

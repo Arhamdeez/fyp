@@ -10,9 +10,11 @@ import '../../live/location_store.dart';
 import '../db/route_db.dart';
 import '../models/route_model.dart';
 import '../models/saved_route.dart';
+import '../services/commute_tracker.dart';
 import '../services/maps_launcher.dart';
 import '../services/places_service.dart';
 import '../services/route_service.dart';
+import 'corridor_store.dart';
 
 class RoutesStore extends ChangeNotifier {
   RoutesStore._();
@@ -169,6 +171,16 @@ class RoutesStore extends ChangeNotifier {
       // Auto-save to recent
       if (fetched.isNotEmpty) {
         _saveRecent(fetched.first);
+        unawaited(
+          CommuteTracker.instance.recordNamedLeg(
+            originName: originName,
+            destName: destName,
+            originLat: originLat!,
+            originLng: originLng!,
+            destLat: destLat!,
+            destLng: destLng!,
+          ).then((_) => CorridorStore.instance.refresh(silent: true)),
+        );
       }
     } catch (e) {
       error = _humanizeError(e);
