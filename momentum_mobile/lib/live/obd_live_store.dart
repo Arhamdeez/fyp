@@ -1,9 +1,15 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Shared live OBD readings from the adapter. Home, Drive, and Sensors listen here.
 class ObdLiveStore extends ChangeNotifier {
   ObdLiveStore._();
   static final ObdLiveStore instance = ObdLiveStore._();
+
+  static const _snapshotKey = 'obd_last_snapshot';
 
   bool elmConnected = false;
 
@@ -27,7 +33,21 @@ class ObdLiveStore extends ChangeNotifier {
   bool harshBraking = false;
   DateTime? lastUpdate;
 
-  /// PIDs 01–20 the car said it supports. Null until `01 00` answers.
+  /// Last readings kept after the adapter drops, including across an app restart.
+  ObdSnapshot? lastSnapshot;
+  var _snapshotLoaded = false;
+  DateTime? _lastPersistAt;
+
+  Future<void> ensureSnapshot() async {
+    if (_snapshotLoaded) return;
+    _snapshotLoaded = true;
+    final prefs = await SharedPreferences.getInstance();
+    lastSnapshot = ObdSnapshot.decode(prefs.getString(_snapshotKey));
+    if (lastSnapshot != null) notifyListeners();
+  }
+
+  /// PIDs the car said it supports (`01 00`, then `01 20` when that block exists).
+  /// Null until the first support reply.
   Set<int>? supportedPids;
 
   /// Short lines for Live and Home. Empty when nothing needs attention.
@@ -123,6 +143,7 @@ class ObdLiveStore extends ChangeNotifier {
   }) {
     elmConnected = connected;
     if (!connected) {
+      _remember(force: true);
       speedKph = null;
       this.rpm = null;
       this.engineLoadPct = null;
@@ -164,6 +185,112 @@ class ObdLiveStore extends ChangeNotifier {
     if (supportedPids != null) this.supportedPids = supportedPids;
     if (harshBraking != null) this.harshBraking = harshBraking;
     lastUpdate = DateTime.now();
+    _remember();
     notifyListeners();
+  }
+
+  void _remember({bool force = false}) {
+    final snap = ObdSnapshot(
+      at: DateTime.now(),
+      speedKph: speedKph,
+      rpm: rpm,
+      engineLoadPct: engineLoadPct,
+      coolantTempC: coolantTempC,
+      fuelLevelPct: fuelLevelPct,
+      batteryVolts: batteryVolts,
+      checkEngineOn: checkEngineOn,
+      storedCodeCount: storedCodeCount,
+      shortFuelTrimPct: shortFuelTrimPct,
+      longFuelTrimPct: longFuelTrimPct,
+    );
+    if (!snap.hasData) return;
+    lastSnapshot = snap;
+    final now = DateTime.now();
+    if (!force && _lastPersistAt != null && now.difference(_lastPersistAt!) < const Duration(seconds: 20)) {
+      return;
+    }
+    _lastPersistAt = now;
+    unawaited(_persist(snap));
+  }
+
+  Future<void> _persist(ObdSnapshot snap) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_snapshotKey, jsonEncode(snap.toJson()));
+  }
+}
+
+class ObdSnapshot {
+  const ObdSnapshot({
+    required this.at,
+    this.speedKph,
+    this.rpm,
+    this.engineLoadPct,
+    this.coolantTempC,
+    this.fuelLevelPct,
+    this.batteryVolts,
+    this.checkEngineOn,
+    this.storedCodeCount,
+    this.shortFuelTrimPct,
+    this.longFuelTrimPct,
+  });
+
+  final DateTime at;
+  final int? speedKph;
+  final double? rpm;
+  final double? engineLoadPct;
+  final double? coolantTempC;
+  final double? fuelLevelPct;
+  final double? batteryVolts;
+  final bool? checkEngineOn;
+  final int? storedCodeCount;
+  final double? shortFuelTrimPct;
+  final double? longFuelTrimPct;
+
+  bool get hasData =>
+      speedKph != null ||
+      rpm != null ||
+      engineLoadPct != null ||
+      coolantTempC != null ||
+      fuelLevelPct != null ||
+      batteryVolts != null ||
+      checkEngineOn != null;
+
+  Map<String, Object?> toJson() => {
+        'at': at.millisecondsSinceEpoch,
+        'speed': speedKph,
+        'rpm': rpm,
+        'load': engineLoadPct,
+        'coolant': coolantTempC,
+        'fuel': fuelLevelPct,
+        'volts': batteryVolts,
+        'cel': checkEngineOn,
+        'codes': storedCodeCount,
+        'trim_s': shortFuelTrimPct,
+        'trim_l': longFuelTrimPct,
+      };
+
+  static ObdSnapshot? decode(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final m = Map<String, dynamic>.from(decoded);
+      final snap = ObdSnapshot(
+        at: DateTime.fromMillisecondsSinceEpoch((m['at'] as num?)?.toInt() ?? 0),
+        speedKph: (m['speed'] as num?)?.toInt(),
+        rpm: (m['rpm'] as num?)?.toDouble(),
+        engineLoadPct: (m['load'] as num?)?.toDouble(),
+        coolantTempC: (m['coolant'] as num?)?.toDouble(),
+        fuelLevelPct: (m['fuel'] as num?)?.toDouble(),
+        batteryVolts: (m['volts'] as num?)?.toDouble(),
+        checkEngineOn: m['cel'] as bool?,
+        storedCodeCount: (m['codes'] as num?)?.toInt(),
+        shortFuelTrimPct: (m['trim_s'] as num?)?.toDouble(),
+        longFuelTrimPct: (m['trim_l'] as num?)?.toDouble(),
+      );
+      return snap.hasData ? snap : null;
+    } catch (_) {
+      return null;
+    }
   }
 }

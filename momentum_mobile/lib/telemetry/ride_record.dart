@@ -89,6 +89,8 @@ class RideRecord {
     required this.verdict,
     required this.summaryLines,
     this.readings = const RideReadings(),
+    this.vehicleId,
+    this.vehicleName,
   });
 
   factory RideRecord.fromRow(Map<String, Object?> row, List<String> summaryLines) {
@@ -112,6 +114,8 @@ class RideRecord {
       ),
       summaryLines: summaryLines,
       readings: RideReadings.decode(row['readings_json']),
+      vehicleId: row['vehicle_id'] as String?,
+      vehicleName: row['vehicle_name'] as String?,
     );
   }
 
@@ -134,16 +138,39 @@ class RideRecord {
   /// Scanner peaks saved with the ride. Empty on older rows.
   final RideReadings readings;
 
+  /// Car this drive was saved against. Null on rides from before a car was chosen.
+  final String? vehicleId;
+  final String? vehicleName;
+
+  RideRecord withVehicle({required String id, required String name}) => RideRecord(
+        id: this.id,
+        startedAt: startedAt,
+        endedAt: endedAt,
+        adapterLabel: adapterLabel,
+        sampleCount: sampleCount,
+        maxSpeedKph: maxSpeedKph,
+        maxRpm: maxRpm,
+        harshBrakingCount: harshBrakingCount,
+        harshAccelCount: harshAccelCount,
+        highRpmSamples: highRpmSamples,
+        avgEngineLoadPct: avgEngineLoadPct,
+        verdict: verdict,
+        summaryLines: summaryLines,
+        readings: readings,
+        vehicleId: id,
+        vehicleName: name,
+      );
+
   String get plainTitle => switch (verdict) {
         RideVerdict.good => 'Good',
         RideVerdict.moderate => 'Okay',
-        RideVerdict.harsh => 'You pushed the car hard',
+        RideVerdict.harsh => 'Hard',
       };
 
   String get plainDetail => switch (verdict) {
-        RideVerdict.good => 'Easy on the car. Nothing here looks rough.',
-        RideVerdict.moderate => 'Mostly fine, with a few sharper moments.',
-        RideVerdict.harsh => 'Hard on the car. Heavy throttle, braking, or high revs.',
+        RideVerdict.good => 'Light throttle, braking, and revs.',
+        RideVerdict.moderate => 'A few harder moments.',
+        RideVerdict.harsh => 'Heavy throttle, braking, or high revs.',
       };
 
   List<DriveNote> get notes => notesFrom(
@@ -184,6 +211,8 @@ class RideRecord {
         'avg_engine_load_pct': avgEngineLoadPct,
         'verdict': verdict.name,
         'readings_json': jsonEncode(readings.toJson()),
+        'vehicle_id': vehicleId,
+        'vehicle_name': vehicleName,
       };
 
   static RideVerdict computeVerdict({
@@ -219,16 +248,6 @@ class RideRecord {
     required double? avgEngineLoadPct,
     RideReadings readings = const RideReadings(),
   }) {
-    final title = switch (verdict) {
-      RideVerdict.good => 'Good',
-      RideVerdict.moderate => 'Okay',
-      RideVerdict.harsh => 'You pushed the car hard',
-    };
-    final detail = switch (verdict) {
-      RideVerdict.good => 'Easy on the car. Nothing here looks rough.',
-      RideVerdict.moderate => 'Mostly fine, with a few sharper moments.',
-      RideVerdict.harsh => 'Hard on the car. Heavy throttle, braking, or high revs.',
-    };
     final notes = notesFrom(
       harshBrakingCount: harshBrakingCount,
       harshAccelCount: harshAccelCount,
@@ -240,12 +259,10 @@ class RideRecord {
     final m = duration.inMinutes;
     final s = duration.inSeconds.remainder(60);
     return <String>[
-      title,
-      detail,
       'Length ${m}m ${s}s · $sampleCount readings.',
-      for (final n in notes) '${n.title} — ${n.line}',
+      for (final n in notes) '${n.title}: ${n.line}',
       if (avgEngineLoadPct != null)
-        'Engine load averaged ${avgEngineLoadPct.toStringAsFixed(0)}%.',
+        'Load ${avgEngineLoadPct.toStringAsFixed(0)}%.',
     ];
   }
 
@@ -260,40 +277,26 @@ class RideRecord {
     final braking = switch (harshBrakingCount) {
       0 => const DriveNote(
           title: 'Braking',
-          line: 'Gentle. No hard stops.',
+          line: 'No hard stops',
           tone: RideVerdict.good,
-        ),
-      1 || 2 => DriveNote(
-          title: 'Braking',
-          line: harshBrakingCount == 1
-              ? 'One firm stop.'
-              : 'A couple of firm stops.',
-          tone: RideVerdict.moderate,
         ),
       _ => DriveNote(
           title: 'Braking',
-          line: 'You braked hard ($harshBrakingCount times).',
-          tone: RideVerdict.harsh,
+          line: '$harshBrakingCount hard ${harshBrakingCount == 1 ? 'stop' : 'stops'}',
+          tone: harshBrakingCount >= 3 ? RideVerdict.harsh : RideVerdict.moderate,
         ),
     };
 
     final accel = switch (harshAccelCount) {
       0 => const DriveNote(
           title: 'Acceleration',
-          line: 'Smooth. You eased into speed.',
+          line: 'No hard pulls',
           tone: RideVerdict.good,
-        ),
-      1 || 2 => DriveNote(
-          title: 'Acceleration',
-          line: harshAccelCount == 1
-              ? 'One quick pull.'
-              : 'A few quick pulls.',
-          tone: RideVerdict.moderate,
         ),
       _ => DriveNote(
           title: 'Acceleration',
-          line: 'You jumped on the gas ($harshAccelCount times).',
-          tone: RideVerdict.harsh,
+          line: '$harshAccelCount hard ${harshAccelCount == 1 ? 'pull' : 'pulls'}',
+          tone: harshAccelCount >= 3 ? RideVerdict.harsh : RideVerdict.moderate,
         ),
     };
 
@@ -302,22 +305,18 @@ class RideRecord {
     final engine = engineHard
         ? DriveNote(
             title: 'Engine',
-            line: maxRpm > 0
-                ? 'Worked hard. It reached ${maxRpm.toStringAsFixed(0)} rpm.'
-                : 'Worked hard.',
+            line: maxRpm > 0 ? 'Peak ${maxRpm.toStringAsFixed(0)} rpm' : 'High revs',
             tone: RideVerdict.harsh,
           )
         : engineCalm
             ? const DriveNote(
                 title: 'Engine',
-                line: 'Stayed calm.',
+                line: 'Normal',
                 tone: RideVerdict.good,
               )
             : DriveNote(
                 title: 'Engine',
-                line: maxRpm > 0
-                    ? 'A bit busy. Peak ${maxRpm.toStringAsFixed(0)} rpm.'
-                    : 'A bit busy.',
+                line: maxRpm > 0 ? 'Peak ${maxRpm.toStringAsFixed(0)} rpm' : '—',
                 tone: RideVerdict.moderate,
               );
 
@@ -325,30 +324,30 @@ class RideRecord {
     final throttle = avgThrottle == null
         ? const DriveNote(
             title: 'Throttle',
-            line: 'Not recorded on this drive.',
+            line: '—',
             tone: RideVerdict.moderate,
           )
         : avgThrottle >= 55
             ? DriveNote(
                 title: 'Throttle',
-                line: 'Held open a lot (about ${avgThrottle.toStringAsFixed(0)}%).',
+                line: 'Avg ${avgThrottle.toStringAsFixed(0)}%',
                 tone: RideVerdict.harsh,
               )
             : avgThrottle >= 30
                 ? DriveNote(
                     title: 'Throttle',
-                    line: 'Mixed. About ${avgThrottle.toStringAsFixed(0)}% on average.',
+                    line: 'Avg ${avgThrottle.toStringAsFixed(0)}%',
                     tone: RideVerdict.moderate,
                   )
                 : DriveNote(
                     title: 'Throttle',
-                    line: 'Light. About ${avgThrottle.toStringAsFixed(0)}% on average.',
+                    line: 'Avg ${avgThrottle.toStringAsFixed(0)}%',
                     tone: RideVerdict.good,
                   );
 
     final speed = DriveNote(
       title: 'Speed',
-      line: maxSpeedKph > 0 ? 'Top speed $maxSpeedKph km/h.' : 'Speed was not recorded.',
+      line: maxSpeedKph > 0 ? 'Peak $maxSpeedKph km/h' : '—',
       tone: maxSpeedKph >= 110
           ? RideVerdict.harsh
           : maxSpeedKph >= 80

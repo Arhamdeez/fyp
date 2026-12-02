@@ -2,6 +2,36 @@ import 'package:flutter/material.dart';
 
 import '../theme/momentum_theme.dart';
 
+class InfoButton extends StatelessWidget {
+  const InfoButton({super.key, required this.message, this.title});
+
+  final String message;
+  final String? title;
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      tooltip: 'Info',
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      icon: const Icon(Icons.info_outline, size: 18, color: MomentumColors.muted),
+      onPressed: () {
+        showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: title == null ? null : Text(title!),
+            content: Text(message),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 class SectionLabel extends StatelessWidget {
   const SectionLabel(this.text, {super.key});
 
@@ -25,12 +55,14 @@ class AppPanel extends StatelessWidget {
     required this.child,
     this.padding = const EdgeInsets.all(18),
     this.onTap,
+    this.onLongPress,
     this.accent,
   });
 
   final Widget child;
   final EdgeInsets padding;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final Color? accent;
 
   @override
@@ -47,11 +79,12 @@ class AppPanel extends StatelessWidget {
       ),
       child: child,
     );
-    if (onTap == null) return body;
+    if (onTap == null && onLongPress == null) return body;
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         borderRadius: BorderRadius.circular(16),
         child: body,
       ),

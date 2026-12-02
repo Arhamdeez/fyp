@@ -2,9 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../telemetry/ride_demo.dart';
 import '../telemetry/ride_db.dart';
+import '../telemetry/ride_demo.dart';
 import '../telemetry/ride_record.dart';
+import '../telemetry/selected_vehicle_store.dart';
 import '../theme/momentum_theme.dart';
 import '../ui/app_chrome.dart';
 import '../ui/momentum_mark.dart';
@@ -48,7 +49,7 @@ class _LastRideReportScreenState extends State<LastRideReportScreen> {
   Future<void> _saveDemoRide(String mode) async {
     final rec = mode == 'harsh' ? RideDemo.stressful() : RideDemo.smooth();
     try {
-      await RideDb.instance.insertRide(rec);
+      await RideDb.instance.insertRide(await attachSelectedCar(rec));
       await _load();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -113,12 +114,19 @@ class _LastRideReportScreenState extends State<LastRideReportScreen> {
                   ),
                 ] else if (_ride == null) ...[
                   const SizedBox(height: 48),
-                  Text(
-                    'No finished ride recorded yet.\n'
-                    'Connect to your OBD adapter, drive with telemetry running, '
-                    'then disconnect — we save one summary per connected session.',
-                    style: Theme.of(context).textTheme.bodyLarge,
-                    textAlign: TextAlign.center,
+                  const Center(
+                    child: Column(
+                      children: [
+                        Text(
+                          'No ride yet',
+                          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+                        ),
+                        InfoButton(
+                          title: 'Last ride',
+                          message: 'A ride saves after you drive with the adapter connected and the gauges go quiet.',
+                        ),
+                      ],
+                    ),
                   ),
                 ] else ...[
                 FadeUp(child: _VerdictBanner(verdict: _ride!.verdict)),
@@ -194,17 +202,22 @@ class _VerdictBanner extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            headline,
-            style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                  color: fg,
-                  letterSpacing: 1.4,
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  headline,
+                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                        color: fg,
+                        letterSpacing: 1.4,
+                      ),
                 ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'From RPM stretches, brake events, and speed inferred at the ECU.',
-            style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const InfoButton(
+                title: 'Verdict',
+                message: 'From revs, hard braking, and hard acceleration on this drive.',
+              ),
+            ],
           ),
         ],
       ),

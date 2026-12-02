@@ -57,6 +57,34 @@ class Vehicle {
         maintenanceHistory: maintenanceHistory,
       );
 
+  Vehicle withMaintenance(List<MaintenanceRecord> records) => Vehicle(
+        id: id,
+        model: model,
+        type: type,
+        year: year,
+        vin: vin,
+        health: health,
+        fuelAverage: fuelAverage,
+        tirePressures: tirePressures,
+        lastDrivingStatus: lastDrivingStatus,
+        lastDrivenAt: lastDrivenAt,
+        maintenanceHistory: records,
+      );
+
+  Vehicle withLastDrive({required String status, required DateTime when}) => Vehicle(
+        id: id,
+        model: model,
+        type: type,
+        year: year,
+        vin: vin,
+        health: health,
+        fuelAverage: fuelAverage,
+        tirePressures: tirePressures,
+        lastDrivingStatus: status,
+        lastDrivenAt: when,
+        maintenanceHistory: maintenanceHistory,
+      );
+
   Map<String, dynamic> toMap() {
     return {
       '_id': id,
@@ -69,6 +97,7 @@ class Vehicle {
       'tire_pressures': tirePressures,
       'last_driving_status': lastDrivingStatus,
       'last_driven_at': lastDrivenAt?.toIso8601String(),
+      'maintenance_history': maintenanceHistory.map((e) => e.toMap()).toList(),
     };
   }
 }
@@ -94,6 +123,13 @@ class MaintenanceRecord {
       notes: _readString(map['notes']) ?? '',
     );
   }
+
+  Map<String, dynamic> toMap() => {
+        'type': type,
+        'date': date.toIso8601String(),
+        'mileage': mileage,
+        'notes': notes,
+      };
 }
 
 String _readId(Map<String, dynamic> map) {

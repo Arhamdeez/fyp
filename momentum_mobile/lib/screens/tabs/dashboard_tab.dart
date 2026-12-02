@@ -38,13 +38,37 @@ class _DashboardTabState extends State<DashboardTab> {
   RideRecord? _lastRide;
   FleetRollup _fleetRollup = rollupInsights(const []);
   List<VehicleAttention> _attention = const [];
+  List<VehicleInsightResult> _otherInsights = const [];
+  List<VehicleAttention> _otherAttention = const [];
+  bool? _healthLive;
+  DateTime? _healthAt;
 
   @override
   void initState() {
     super.initState();
     CorridorStore.instance.ensure();
     LocationStore.instance.start();
+    ObdLiveStore.instance.addListener(_onLive);
     _load();
+  }
+
+  @override
+  void dispose() {
+    ObdLiveStore.instance.removeListener(_onLive);
+    super.dispose();
+  }
+
+  void _onLive() {
+    final live = ObdLiveStore.instance.elmConnected;
+    final now = DateTime.now();
+    if (_healthLive == live &&
+        _healthAt != null &&
+        now.difference(_healthAt!) < const Duration(seconds: 5)) {
+      return;
+    }
+    _healthLive = live;
+    _healthAt = now;
+    _applyHealth();
   }
 
   String _vehicleIdFrom(Map<String, dynamic> v) =>
@@ -125,22 +149,33 @@ class _DashboardTabState extends State<DashboardTab> {
       }
     }
 
-    final obdInsight = insightFromObdLive(displayName: 'Live dongle');
-    if (obdInsight != null) insights.add(obdInsight);
+    if (!mounted) return;
+    _otherInsights = insights;
+    _otherAttention = attention;
+    await ObdLiveStore.instance.ensureSnapshot();
+    if (!mounted) return;
+    _applyHealth();
+  }
 
-    for (final ins in insights) {
-      attention.addAll(ins.telemetryAlerts);
+  void _applyHealth() {
+    if (!mounted) return;
+    final insights = [..._otherInsights];
+    final attention = [..._otherAttention];
+    final rideName = _lastRide?.vehicleName?.trim();
+    final name = rideName != null && rideName.isNotEmpty ? rideName : 'Car';
+    final live = ObdLiveStore.instance.elmConnected;
+    final fromAdapter = insightFromObdLive(displayName: name);
+    final chosen = live ? fromAdapter : (fromAdapter ?? (_lastRide == null ? null : insightFromRide(_lastRide!)));
+    if (chosen != null) {
+      insights.add(chosen);
+      attention.addAll(chosen.telemetryAlerts);
     }
     attention.sort((a, b) {
       if (a.isUrgent != b.isUrgent) return a.isUrgent ? -1 : 1;
       return a.title.compareTo(b.title);
     });
-
-    final fleet = rollupInsights(insights);
-
-    if (!mounted) return;
     setState(() {
-      _fleetRollup = fleet;
+      _fleetRollup = rollupInsights(insights, historical: !live && chosen != null);
       _attention = attention;
     });
   }
@@ -178,21 +213,21 @@ class _DashboardTabState extends State<DashboardTab> {
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
                 children: [
                   FadeUp(
-                    child: Text(
-                      _greeting(),
-                      style: Theme.of(context).textTheme.headlineMedium,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  FadeUp(
-                    delay: const Duration(milliseconds: 40),
-                    child: Text(
-                      _usingDemo
-                          ? 'Garage is local — live OBD and ride history still work.'
-                          : 'A quiet read of the car, last trip, and what needs attention.',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: MomentumColors.muted,
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            _greeting(),
+                            style: Theme.of(context).textTheme.headlineMedium,
                           ),
+                        ),
+                        InfoButton(
+                          title: 'Home',
+                          message: _usingDemo
+                              ? 'The garage is saved on this phone. Live readings and trips still work.'
+                              : 'Live readings, the last trip, and anything that needs attention.',
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(height: 22),
@@ -272,11 +307,10 @@ class _DashboardTabState extends State<DashboardTab> {
                                         color: o.notices.isNotEmpty ? MomentumColors.bad : null,
                                       ),
                                 ),
-                              ] else ...[
+                              ] else if (gps.error != null) ...[
                                 const SizedBox(height: 10),
                                 Text(
-                                  gps.error ??
-                                      'Phone GPS. Open Live to add the adapter.',
+                                  gps.error!,
                                   style: Theme.of(context).textTheme.bodySmall,
                                 ),
                               ],
@@ -297,9 +331,17 @@ class _DashboardTabState extends State<DashboardTab> {
                           const SectionLabel('Last trip'),
                           const SizedBox(height: 10),
                           if (_lastRide == null)
-                            Text(
-                              'Nothing recorded yet. Drive with the adapter, or drop a demo from Live.',
-                              style: Theme.of(context).textTheme.bodySmall,
+                            Row(
+                              children: [
+                                Text(
+                                  'No trip',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                const InfoButton(
+                                  title: 'Last trip',
+                                  message: 'A trip saves after you drive with the adapter connected.',
+                                ),
+                              ],
                             )
                           else ...[
                             Text(
@@ -309,8 +351,6 @@ class _DashboardTabState extends State<DashboardTab> {
                                     letterSpacing: 1.2,
                                   ),
                             ),
-                            const SizedBox(height: 6),
-                            Text(mapVerdictLine(_lastRide!.verdict)),
                             const SizedBox(height: 8),
                             Text(
                               '${_lastRide!.sampleCount} samples  ·  ${_fmtLocal(_lastRide!.endedAt)}',
@@ -344,7 +384,7 @@ class _DashboardTabState extends State<DashboardTab> {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  '${usual.cadenceLabel}  ·  weather along ${usual.distanceKm.toStringAsFixed(0)} km',
+                                  '${usual.cadenceLabel}  ·  ${usual.distanceKm.toStringAsFixed(0)} km',
                                   style: Theme.of(context).textTheme.bodySmall,
                                 ),
                               ],
@@ -363,9 +403,14 @@ class _DashboardTabState extends State<DashboardTab> {
                           const SectionLabel('Garage health'),
                           const SizedBox(height: 12),
                           if (_fleetRollup.sourcesCount == 0)
-                            Text(
-                              _fleetRollup.summary,
-                              style: Theme.of(context).textTheme.bodySmall,
+                            const Row(
+                              children: [
+                                Text('No data', style: TextStyle(fontSize: 13)),
+                                InfoButton(
+                                  title: 'Garage health',
+                                  message: 'Shown from the last adapter reading, or the last saved drive.',
+                                ),
+                              ],
                             )
                           else ...[
                             Row(
@@ -387,11 +432,20 @@ class _DashboardTabState extends State<DashboardTab> {
                             ),
                             const SizedBox(height: 10),
                             ThinBar(value: (_fleetRollup.averageScore / 100).clamp(0.0, 1.0)),
-                            const SizedBox(height: 8),
-                            Text(
-                              _fleetRollup.summary,
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
+                            if (_fleetRollup.historical) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                'Last reading',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                            if (_fleetRollup.worstInsight != null) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                'Lowest · ${_fleetRollup.worstInsight!.displayName}',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
                           ],
                         ],
                       ),
@@ -408,7 +462,7 @@ class _DashboardTabState extends State<DashboardTab> {
                           const SizedBox(height: 12),
                           if (_attention.isEmpty)
                             Text(
-                              'Nothing urgent. Pull to refresh after a drive.',
+                              'None',
                               style: Theme.of(context).textTheme.bodySmall,
                             )
                           else

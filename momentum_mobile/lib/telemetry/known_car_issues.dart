@@ -37,6 +37,13 @@ CarCautionReport cautionsFor({
 }) {
   final label = _label(model, year);
   final name = model.trim().isEmpty ? 'this car' : model.trim();
+  if (name == 'this car') {
+    return CarCautionReport(
+      vehicleLabel: 'No car selected',
+      items: const [],
+      clearLine: 'Select a car first.',
+    );
+  }
   final hardBrake = harshBrakes >= 2;
   final hardAccel = harshAccels >= 3 || (avgThrottle != null && avgThrottle >= 55);
   final highRpm = maxRpm >= 5200;
@@ -48,7 +55,7 @@ CarCautionReport cautionsFor({
     return CarCautionReport(
       vehicleLabel: label,
       items: const [],
-      clearLine: 'Driving like this does not line up with the problems owners usually mention for $name.',
+      clearLine: 'No usual problems match this drive for $name.',
     );
   }
 
@@ -66,7 +73,7 @@ CarCautionReport cautionsFor({
     return CarCautionReport(
       vehicleLabel: label,
       items: const [],
-      clearLine: 'Nothing in this drive matches a problem owners usually bring up for $name.',
+      clearLine: 'No usual problems match this drive for $name.',
     );
   }
 

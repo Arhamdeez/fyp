@@ -42,12 +42,10 @@ class ObdSensorsScreen extends StatelessWidget {
             physics: AppRefresh.scrollPhysics,
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
             children: [
-              Text(
-                connected
-                    ? (live.adapterLabel ?? 'Live from the adapter')
-                    : 'Sample, until the adapter is connected.',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
+              if (!connected)
+                Text('Sample', style: Theme.of(context).textTheme.bodySmall)
+              else if (live.adapterLabel != null)
+                Text(live.adapterLabel!, style: Theme.of(context).textTheme.bodySmall),
               if (notices.isNotEmpty) ...[
                 const SizedBox(height: 14),
                 AppPanel(

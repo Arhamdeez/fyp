@@ -1,4 +1,4 @@
-/// Orchestrates backend API + weather fetch → produces list of [RouteOption].
+/// Turns real driving paths plus weather into the route cards.
 library;
 
 import 'dart:developer' as developer;
@@ -6,14 +6,13 @@ import 'dart:math' as math;
 
 import '../../api/momentum_api.dart';
 import '../models/route_model.dart';
+import 'osrm_route_service.dart';
 import 'weather_service.dart';
 
 class RouteService {
   RouteService._();
   static final RouteService instance = RouteService._();
 
-  /// Fetch route insights from the backend + weather, then synthesize
-  /// 4 [RouteOption] variants.
   Future<List<RouteOption>> fetchRoutes({
     required MomentumApi api,
     required double originLat,
@@ -23,298 +22,265 @@ class RouteService {
     required String originName,
     required String destName,
   }) async {
-    // Retry wrapper for API insights
-    Map<String, dynamic>? insights;
-    int attempts = 0;
-    while (attempts < 3) {
-      attempts++;
-      try {
-        final results = await Future.wait([
-          api.routeInsights(
-            destLat: destLat,
-            destLng: destLng,
-            originLat: originLat,
-            originLng: originLng,
-          ),
-          if (attempts == 1) WeatherService.instance.fetchWeather(lat: originLat, lng: originLng),
-        ]);
-        insights = results[0] as Map<String, dynamic>;
-        break; // Success
-      } catch (e, st) {
-        developer.log('Route insights attempt $attempts failed: $e', name: 'RouteService', error: e, stackTrace: st);
-        if (attempts >= 2) {
-          developer.log('Falling back to local haversine/ETA calculations', name: 'RouteService');
-          break; // Don't rethrow. Fallback to local math logic.
-        }
-        await Future.delayed(Duration(seconds: attempts * 2)); // Exponential backoff
-      }
+    final weatherFuture = WeatherService.instance.fetchWeather(lat: originLat, lng: originLng);
+    final roadsFuture = OsrmRouteService.instance.routes(
+      originLat: originLat,
+      originLng: originLng,
+      destLat: destLat,
+      destLng: destLng,
+    );
+    final tipFuture = _drivingTip(api, originLat, originLng, destLat, destLng);
+
+    final weather = await weatherFuture;
+    final roads = _distinct(await roadsFuture);
+    final tip = await tipFuture;
+
+    if (roads.isEmpty) {
+      return [
+        _estimate(
+          originLat: originLat,
+          originLng: originLng,
+          destLat: destLat,
+          destLng: destLng,
+          originName: originName,
+          destName: destName,
+          weather: weather,
+          tip: tip,
+        ),
+      ];
     }
 
-    final weather = await WeatherService.instance.fetchWeather(lat: originLat, lng: originLng);
-    insights ??= {}; // Should not reach here if rethrow happens, but just in case
+    final labeled = _label(roads);
+    final safety = _safety(weather);
+    final minEta = roads.map((r) => r.etaMinutes).reduce(math.min);
+    final maxEta = roads.map((r) => r.etaMinutes).reduce(math.max);
+    final fuels = {for (final r in roads) r: _liters(r)};
+    final minFuel = fuels.values.reduce(math.min);
+    final maxFuel = fuels.values.reduce(math.max);
 
-    // ── Parse/estimate distance & ETA from backend or haversine ──────────
-    final distanceKm = _parseDoubleField(insights, [
-          'distance_km',
-          'distance',
-          'dist_km',
-        ]) ??
-        _haversineKm(originLat, originLng, destLat, destLng);
-
-    final baseEta = _parseIntField(insights, [
-          'eta_minutes',
-          'eta',
-          'duration_minutes',
-        ]) ??
-        _estimateEta(distanceKm, TrafficLevel.moderate);
-
-    final drivingTip = insights['driving_tip']?.toString() ??
-        insights['tip']?.toString() ??
-        'Stay alert and follow traffic signals.';
-
-    final weatherNote = insights['weather_note']?.toString() ?? '';
-    final summaryText = insights['summary']?.toString() ?? '';
-
-    // ── Derive traffic from summary/weather_note heuristic ────────────────
-    final traffic = _parseTrafficFromText(
-      '$summaryText $weatherNote',
-      distanceKm,
-    );
-
-    // ── Build 4 route variants ────────────────────────────────────────────
-    return [
-      _buildRoute(
-        type: RouteType.fastest,
-        title: 'Fastest',
-        subtitle: 'Least time',
-        distanceKm: distanceKm * 1.0,
-        baseEta: baseEta,
-        trafficMultiplier: 1.0,
+    final options = <RouteOption>[];
+    for (final entry in labeled.entries) {
+      final road = entry.key;
+      final type = entry.value;
+      final names = _names(type, roads.length);
+      final speed = road.distanceKm / (road.etaMinutes / 60);
+      final traffic = _traffic(speed, road.etaMinutes - minEta);
+      final fuel = fuels[road]!;
+      final smart = _smart(
+        eta: road.etaMinutes,
+        minEta: minEta,
+        maxEta: maxEta,
+        fuel: fuel,
+        minFuel: minFuel,
+        maxFuel: maxFuel,
+        safety: safety,
+      );
+      options.add(RouteOption(
+        type: type,
+        title: names.$1,
+        subtitle: names.$2,
+        distanceKm: road.distanceKm,
+        etaMinutes: road.etaMinutes,
         weather: weather,
         traffic: traffic,
-        drivingTip: drivingTip,
+        vehicleRec: VehicleRecommendation.prototype(),
+        safetyScore: safety,
+        smartScore: smart,
+        fuelEfficiencyLabel: _fuelLabel(road.distanceKm, fuel),
+        drivingTip: _tip(type, tip, weather),
         originName: originName,
         destName: destName,
-      ),
-      _buildRoute(
-        type: RouteType.eco,
-        title: 'Eco',
-        subtitle: 'Steadier pace',
-        distanceKm: distanceKm * 1.08,
-        baseEta: (baseEta * 1.12).round(),
-        trafficMultiplier: 0.7,
-        weather: weather,
-        traffic: _lowerTraffic(traffic),
-        drivingTip: 'Hold a steady speed to save fuel.',
-        originName: originName,
-        destName: destName,
-      ),
-      _buildRoute(
-        type: RouteType.leastTraffic,
-        title: 'Quieter',
-        subtitle: 'Fewer delays',
-        distanceKm: distanceKm * 1.15,
-        baseEta: (baseEta * 0.95).round(),
-        trafficMultiplier: 0.4,
-        weather: weather,
-        traffic: _minTraffic(traffic),
-        drivingTip: 'Side roads are often quieter.',
-        originName: originName,
-        destName: destName,
-      ),
-      _buildRoute(
-        type: RouteType.recommended,
-        title: 'Recommended',
-        subtitle: 'Balanced',
-        distanceKm: distanceKm * 1.05,
-        baseEta: (baseEta * 1.03).round(),
-        trafficMultiplier: 0.85,
-        weather: weather,
-        traffic: traffic,
-        drivingTip: drivingTip,
-        originName: originName,
-        destName: destName,
-        boostedScore: true,
-      ),
-    ];
+        path: road.points,
+      ));
+    }
+
+    const order = {
+      RouteType.fastest: 0,
+      RouteType.eco: 1,
+      RouteType.leastTraffic: 2,
+      RouteType.recommended: 3,
+    };
+    options.sort((a, b) => order[a.type]!.compareTo(order[b.type]!));
+    return options;
   }
 
-  // ── Internal builders ───────────────────────────────────────────────────
+  /// Fastest is the shortest time. Eco is a different path that uses less
+  /// fuel. Quieter is a different path that takes at least 8% longer.
+  /// A path that is worse on both time and fuel is left off the list.
+  Map<RoadPath, RouteType> _label(List<RoadPath> roads) {
+    final fastest = roads.reduce(
+      (a, b) => a.etaMinutes < b.etaMinutes ||
+              (a.etaMinutes == b.etaMinutes && a.distanceKm <= b.distanceKm)
+          ? a
+          : b,
+    );
+    final eco = roads.reduce((a, b) => _liters(a) <= _liters(b) ? a : b);
+    final slowest = roads.reduce((a, b) => a.etaMinutes >= b.etaMinutes ? a : b);
 
-  RouteOption _buildRoute({
-    required RouteType type,
-    required String title,
-    required String subtitle,
-    required double distanceKm,
-    required int baseEta,
-    required double trafficMultiplier,
-    required WeatherInfo weather,
-    required TrafficInfo traffic,
-    required String drivingTip,
+    final out = <RoadPath, RouteType>{fastest: RouteType.fastest};
+
+    final ecoDistinct = !identical(eco, fastest) && _liters(eco) <= _liters(fastest) * 0.96;
+    if (ecoDistinct) out[eco] = RouteType.eco;
+
+    final slower = !identical(slowest, fastest) &&
+        slowest.etaMinutes >= (fastest.etaMinutes * 1.08).round() &&
+        !out.containsKey(slowest);
+    if (slower) out[slowest] = RouteType.leastTraffic;
+    return out;
+  }
+
+  (String, String) _names(RouteType type, int count) => switch (type) {
+        RouteType.fastest => (
+            'Fastest',
+            count == 1 ? 'Only path' : 'Least time',
+          ),
+        RouteType.eco => ('Eco', 'Less fuel'),
+        RouteType.leastTraffic => ('Quieter', 'Slower'),
+        RouteType.recommended => ('Recommended', 'Time and fuel'),
+      };
+
+  String _tip(RouteType type, String? serverTip, WeatherInfo weather) {
+    final base = switch (type) {
+      RouteType.fastest => 'Shortest time.',
+      RouteType.eco => 'Uses less fuel than the fastest path.',
+      RouteType.leastTraffic => 'Takes longer than the fastest path.',
+      RouteType.recommended => serverTip ?? 'Best mix of time and fuel.',
+    };
+    if (weather.isRaining) return '$base Rain on this trip, so leave extra time.';
+    return base;
+  }
+
+  RouteOption _estimate({
+    required double originLat,
+    required double originLng,
+    required double destLat,
+    required double destLng,
     required String originName,
     required String destName,
-    bool boostedScore = false,
+    required WeatherInfo weather,
+    required String? tip,
   }) {
-    final vehicleRec = VehicleRecommendation.prototype();
-
-    final safetyScore = _calcSafety(weather, traffic);
-    final smartScore = _calcSmartScore(
-      type: type,
-      safety: safetyScore,
-      traffic: traffic,
-      distanceKm: distanceKm,
-      boosted: boostedScore,
-    );
-
-    final fuelEff = _fuelLabel(type, traffic);
-
+    final straight = _haversineKm(originLat, originLng, destLat, destLng);
+    final km = math.max(straight * 1.3, 0.1);
+    final eta = ((km / 35) * 60).round().clamp(1, 300);
     return RouteOption(
-      type: type,
-      title: title,
-      subtitle: subtitle,
-      distanceKm: distanceKm,
-      etaMinutes: baseEta + (traffic.delayMinutes * trafficMultiplier).round(),
+      type: RouteType.recommended,
+      title: 'Driving',
+      subtitle: 'Estimate',
+      distanceKm: km,
+      etaMinutes: eta,
       weather: weather,
-      traffic: traffic,
-      vehicleRec: vehicleRec,
-      safetyScore: safetyScore,
-      smartScore: smartScore,
-      fuelEfficiencyLabel: fuelEff,
-      drivingTip: drivingTip,
+      traffic: _traffic(35, 0),
+      vehicleRec: VehicleRecommendation.prototype(),
+      safetyScore: _safety(weather),
+      smartScore: _safety(weather),
+      fuelEfficiencyLabel: _fuelLabel(km, _liters(RoadPath(distanceKm: km, etaMinutes: eta, points: const []))),
+      drivingTip: tip ?? 'Time is an estimate.',
       originName: originName,
       destName: destName,
     );
   }
 
-  int _calcSafety(WeatherInfo w, TrafficInfo t) {
+  Future<String?> _drivingTip(
+    MomentumApi api,
+    double originLat,
+    double originLng,
+    double destLat,
+    double destLng,
+  ) async {
+    try {
+      final insights = await api.routeInsights(
+        destLat: destLat,
+        destLng: destLng,
+        originLat: originLat,
+        originLng: originLng,
+      );
+      final tip = insights['driving_tip']?.toString().trim();
+      if (tip == null || tip.isEmpty) return null;
+      return tip;
+    } catch (e, st) {
+      developer.log('Route tip skipped: $e', name: 'RouteService', error: e, stackTrace: st);
+      return null;
+    }
+  }
+
+  List<RoadPath> _distinct(List<RoadPath> roads) {
+    final kept = <RoadPath>[];
+    for (final road in roads) {
+      final duplicate = kept.any((other) {
+        final dist = (road.distanceKm - other.distanceKm).abs();
+        final time = (road.etaMinutes - other.etaMinutes).abs();
+        return dist < math.max(0.4, other.distanceKm * 0.04) &&
+            time <= math.max(1, (other.etaMinutes * 0.04).round());
+      });
+      if (!duplicate) kept.add(road);
+    }
+    return kept;
+  }
+
+  double _liters(RoadPath road) {
+    if (road.distanceKm <= 0) return 0;
+    final speed = road.distanceKm / (math.max(road.etaMinutes, 1) / 60);
+    final crawl = speed < 40 ? (40 - speed) * 0.12 : 0;
+    final fast = speed > 80 ? (speed - 80) * 0.08 : 0;
+    return road.distanceKm * (6.5 + crawl + fast) / 100;
+  }
+
+  int _smart({
+    required int eta,
+    required int minEta,
+    required int maxEta,
+    required double fuel,
+    required double minFuel,
+    required double maxFuel,
+    required int safety,
+  }) {
+    final timePart = maxEta == minEta ? 100.0 : 100 * (maxEta - eta) / (maxEta - minEta);
+    final fuelPart = maxFuel == minFuel ? 100.0 : 100 * (maxFuel - fuel) / (maxFuel - minFuel);
+    return (0.55 * timePart + 0.30 * fuelPart + 0.15 * safety).round().clamp(0, 100);
+  }
+
+  int _safety(WeatherInfo weather) {
     var score = 100;
-    if (w.isRaining) score -= 20;
-    if (w.isFoggy) score -= 15;
-    if (w.windKph > 40) score -= 10;
-    if (t.level == TrafficLevel.heavy) score -= 20;
-    if (t.level == TrafficLevel.moderate) score -= 10;
+    if (weather.isRaining) score -= 20;
+    if (weather.isFoggy) score -= 15;
+    if (weather.windKph > 40) score -= 10;
     return score.clamp(30, 100);
   }
 
-  int _calcSmartScore({
-    required RouteType type,
-    required int safety,
-    required TrafficInfo traffic,
-    required double distanceKm,
-    required bool boosted,
-  }) {
-    var base = safety;
-    base += switch (type) {
-      RouteType.fastest => 5,
-      RouteType.eco => 8,
-      RouteType.leastTraffic => 6,
-      RouteType.recommended => 10,
-    };
-    if (traffic.level == TrafficLevel.low) base += 5;
-    if (boosted) base += 8;
-    return base.clamp(0, 100);
-  }
-
-  String _fuelLabel(RouteType type, TrafficInfo traffic) {
-    if (type == RouteType.eco) return 'Excellent';
-    if (type == RouteType.leastTraffic) return 'Good';
-    if (traffic.level == TrafficLevel.heavy) return 'Poor';
-    if (traffic.level == TrafficLevel.moderate) return 'Fair';
-    return 'Good';
-  }
-
-  // ── Traffic helpers ─────────────────────────────────────────────────────
-
-  TrafficInfo _parseTrafficFromText(String text, double distanceKm) {
-    final lower = text.toLowerCase();
-    TrafficLevel level;
-    if (lower.contains('heavy') ||
-        lower.contains('congestion') ||
-        lower.contains('jam')) {
-      level = TrafficLevel.heavy;
-    } else if (lower.contains('moderate') ||
-        lower.contains('slow') ||
-        lower.contains('busy')) {
-      level = TrafficLevel.moderate;
-    } else {
-      level = TrafficLevel.low;
-    }
+  TrafficInfo _traffic(double speedKph, int extraMinutes) {
+    final level = speedKph >= 45
+        ? TrafficLevel.low
+        : speedKph >= 25
+            ? TrafficLevel.moderate
+            : TrafficLevel.heavy;
+    final congestion = ((1 - (speedKph / 70).clamp(0.15, 1.0)) * 100).round();
     return TrafficInfo(
       level: level,
-      delayMinutes: switch (level) {
-        TrafficLevel.low => 0,
-        TrafficLevel.moderate => (distanceKm * 0.8).round().clamp(2, 15),
-        TrafficLevel.heavy => (distanceKm * 1.5).round().clamp(5, 45),
-      },
-      congestionPct: switch (level) {
-        TrafficLevel.low => 15,
-        TrafficLevel.moderate => 50,
-        TrafficLevel.heavy => 82,
-      },
-      description: switch (level) {
-        TrafficLevel.low => 'Roads are clear',
-        TrafficLevel.moderate => 'Some congestion along route',
-        TrafficLevel.heavy => 'Heavy congestion detected',
-      },
+      delayMinutes: extraMinutes.clamp(0, 180),
+      congestionPct: congestion,
+      description: 'About ${speedKph.round()} km/h on this path',
     );
   }
 
-  TrafficInfo _lowerTraffic(TrafficInfo t) => TrafficInfo(
-        level: t.level == TrafficLevel.heavy
-            ? TrafficLevel.moderate
-            : TrafficLevel.low,
-        delayMinutes: (t.delayMinutes * 0.5).round(),
-        congestionPct: (t.congestionPct * 0.5).round(),
-        description: 'Less congestion on eco route',
-      );
-
-  TrafficInfo _minTraffic(TrafficInfo t) => TrafficInfo(
-        level: TrafficLevel.low,
-        delayMinutes: 0,
-        congestionPct: (t.congestionPct * 0.2).round(),
-        description: 'Minimal traffic on alternate roads',
-      );
-
-  // ── Utility ─────────────────────────────────────────────────────────────
+  String _fuelLabel(double km, double liters) {
+    if (km <= 0) return 'Good';
+    final per100 = liters / km * 100;
+    if (per100 < 7) return 'Excellent';
+    if (per100 < 9) return 'Good';
+    if (per100 < 12) return 'Fair';
+    return 'Poor';
+  }
 
   static double _haversineKm(double lat1, double lon1, double lat2, double lon2) {
     const r = 6371.0;
-    final dLat = _rad(lat2 - lat1);
-    final dLon = _rad(lon2 - lon1);
+    final dLat = (lat2 - lat1) * math.pi / 180;
+    final dLon = (lon2 - lon1) * math.pi / 180;
     final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
-        math.cos(_rad(lat1)) *
-            math.cos(_rad(lat2)) *
+        math.cos(lat1 * math.pi / 180) *
+            math.cos(lat2 * math.pi / 180) *
             math.sin(dLon / 2) *
             math.sin(dLon / 2);
     return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
-  }
-
-  static double _rad(double deg) => deg * math.pi / 180;
-
-  static int _estimateEta(double km, TrafficLevel traffic) {
-    // Average speed estimates
-    final avgKph = switch (traffic) {
-      TrafficLevel.low => 45.0,
-      TrafficLevel.moderate => 30.0,
-      TrafficLevel.heavy => 18.0,
-    };
-    return ((km / avgKph) * 60).round().clamp(1, 300);
-  }
-
-  static double? _parseDoubleField(
-      Map<String, dynamic> m, List<String> keys) {
-    for (final k in keys) {
-      final v = m[k];
-      if (v != null) return (v as num).toDouble();
-    }
-    return null;
-  }
-
-  static int? _parseIntField(Map<String, dynamic> m, List<String> keys) {
-    for (final k in keys) {
-      final v = m[k];
-      if (v != null) return (v as num).round();
-    }
-    return null;
   }
 }

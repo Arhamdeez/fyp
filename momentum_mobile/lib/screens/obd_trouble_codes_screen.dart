@@ -100,11 +100,11 @@ class _ObdTroubleCodesScreenState extends State<ObdTroubleCodesScreen> {
       var hint = silentHints
           ? _hint
           : (codes.isEmpty
-                  ? 'No stored emissions-related codes parsed (still check pending/pending Mode 07 on workshop tools).'
+                  ? 'No stored codes.'
                   : null);
 
       if (joined.contains('SEARCHING') && codes.isEmpty) {
-        hint ??= 'ECU stayed in SEARCHING — try ignition ON/engine running.';
+        hint ??= 'Still searching. Turn the ignition on.';
       }
 
       if (mounted) {
@@ -135,14 +135,9 @@ class _ObdTroubleCodesScreenState extends State<ObdTroubleCodesScreen> {
           color: Theme.of(ctx).colorScheme.error,
           size: 36,
         ),
-        title: const Text('Clear all trouble codes & MIL'),
+        title: const Text('Clear codes'),
         content: const Text(
-          'This sends OBD-II Mode 04 to the ECU: stored fault codes and '
-          'the emissions “check engine” light reset after a successful clear.\n\n'
-          'Ignition should normally be ON; do not disconnect during the clear.\n\n'
-          'Clearing does not repair hardware — faults often come back '
-          'if the underlying problem remains.\n'
-          'Only continue if that is intentional.',
+          'Clears stored codes and the check engine light. Keep the ignition on. The light can come back if the fault is still there.',
         ),
         actions: [
           TextButton(
@@ -237,11 +232,20 @@ class _ObdTroubleCodesScreenState extends State<ObdTroubleCodesScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              connected
-                  ? 'Stored codes from Mode 03. The live poll pauses here — the adapter stays awake.'
-                  : 'Adapter disconnected. Reconnect from Live.',
-              style: Theme.of(context).textTheme.bodySmall,
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    connected ? 'Stored codes' : 'Not connected',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+                if (connected)
+                  const InfoButton(
+                    title: 'Trouble codes',
+                    message: 'Mode 03. Live polling pauses while this screen is open.',
+                  ),
+              ],
             ),
             const SizedBox(height: 14),
             if (_hint != null)
@@ -278,20 +282,9 @@ class _ObdTroubleCodesScreenState extends State<ObdTroubleCodesScreen> {
                             ),
                           ),
                           const SizedBox(height: 16),
-                          Text(
-                            'No stored codes parsed from the last Mode 03 response.',
+                          const Text(
+                            'None',
                             textAlign: TextAlign.center,
-                            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            connected
-                                ? 'Pull to refresh — try ignition/engine state your ECU prefers.'
-                                : 'Reconnect from the OBD tab.',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(color: scheme.onSurfaceVariant),
                           ),
                         ],
                       )

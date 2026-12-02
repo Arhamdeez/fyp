@@ -14,6 +14,7 @@ import '../vehicle_detail_screen.dart';
 import 'recommendations_tab.dart';
 import 'vehicle_card.dart';
 import '../../features/vehicle/data/local_vehicle_store.dart';
+import '../../telemetry/selected_vehicle_store.dart';
 
 class VehicleTab extends StatefulWidget {
   const VehicleTab({super.key, required this.api});
@@ -27,11 +28,24 @@ class VehicleTab extends StatefulWidget {
 class _VehicleTabState extends State<VehicleTab> {
   bool _loading = true;
   List<Vehicle> _vehicles = [];
+  String? _selectedId;
 
   @override
   void initState() {
     super.initState();
+    SelectedVehicleStore.instance.addListener(_onSelected);
     _refreshVehicles();
+  }
+
+  @override
+  void dispose() {
+    SelectedVehicleStore.instance.removeListener(_onSelected);
+    super.dispose();
+  }
+
+  void _onSelected() {
+    if (!mounted) return;
+    setState(() => _selectedId = SelectedVehicleStore.instance.id);
   }
 
   List<Vehicle> _mergeVehicles({
@@ -48,7 +62,15 @@ class _VehicleTabState extends State<VehicleTab> {
       if (v.id.isNotEmpty) merged[v.id] = v;
     }
     for (final v in remote) {
-      if (v.id.isNotEmpty) merged[v.id] = v;
+      if (v.id.isEmpty) continue;
+      final kept = merged[v.id];
+      if (kept != null &&
+          v.maintenanceHistory.isEmpty &&
+          kept.maintenanceHistory.isNotEmpty) {
+        merged[v.id] = v.withMaintenance(kept.maintenanceHistory);
+      } else {
+        merged[v.id] = v;
+      }
     }
     final list = merged.values.toList();
     final hasReal = list.any((v) => !MomentumApi.isOfflineDemoVehicleId(v.id));
@@ -71,9 +93,13 @@ class _VehicleTabState extends State<VehicleTab> {
     }
     if (!mounted) return;
     // Paint saved cars immediately. The server round-trip must not hold the page.
+    final first = _mergeVehicles(shown: _vehicles, local: local, remote: const []);
+    final firstChoice = await SelectedVehicleStore.instance.resolve(first);
+    if (!mounted) return;
     setState(() {
-      _vehicles = _mergeVehicles(shown: _vehicles, local: local, remote: const []);
+      _vehicles = first;
       _loading = false;
+      _selectedId = firstChoice?.id ?? SelectedVehicleStore.instance.id;
     });
 
     List<Vehicle> remote = const [];
@@ -86,27 +112,35 @@ class _VehicleTabState extends State<VehicleTab> {
     } catch (e) {
       debugPrint('Remote fetch failed (probably offline): $e');
       if (!mounted) return;
-      if (_vehicles.isEmpty) {
-        setState(() {
-          _vehicles = _mergeVehicles(
-            shown: _vehicles,
-            local: local,
-            remote: const [],
-            placeholderIfEmpty: true,
-          );
-        });
-      }
+      final merged = _vehicles.isEmpty
+          ? _mergeVehicles(
+              shown: _vehicles,
+              local: local,
+              remote: const [],
+              placeholderIfEmpty: true,
+            )
+          : _vehicles;
+      final chosen = await SelectedVehicleStore.instance.resolve(merged);
+      if (!mounted) return;
+      setState(() {
+        _vehicles = merged;
+        _selectedId = chosen?.id ?? SelectedVehicleStore.instance.id;
+      });
       return;
     }
 
     if (!mounted) return;
+    final merged = _mergeVehicles(
+      shown: _vehicles,
+      local: local,
+      remote: remote,
+      placeholderIfEmpty: true,
+    );
+    final chosen = await SelectedVehicleStore.instance.resolve(merged);
+    if (!mounted) return;
     setState(() {
-      _vehicles = _mergeVehicles(
-        shown: _vehicles,
-        local: local,
-        remote: remote,
-        placeholderIfEmpty: true,
-      );
+      _vehicles = merged;
+      _selectedId = chosen?.id ?? SelectedVehicleStore.instance.id;
     });
   }
 
@@ -201,6 +235,7 @@ class _VehicleTabState extends State<VehicleTab> {
           );
         }
         await LocalVehicleStore.instance.saveVehicle(vehicle);
+        await SelectedVehicleStore.instance.select(vehicle.id);
         _upsertVehicleInState(vehicle);
       } catch (e) {
         if (_shouldSaveVehicleLocallyOnError(e)) {
@@ -212,6 +247,7 @@ class _VehicleTabState extends State<VehicleTab> {
             lastDrivenAt: DateTime.now(),
           );
           await LocalVehicleStore.instance.saveVehicle(localV);
+          await SelectedVehicleStore.instance.select(localV.id);
           _upsertVehicleInState(localV);
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -250,6 +286,7 @@ class _VehicleTabState extends State<VehicleTab> {
     if (ok == true && mounted) {
       // Always remove from local store if it's there
       await LocalVehicleStore.instance.removeVehicle(v.id);
+      await SelectedVehicleStore.instance.forget(v.id);
       
       try {
         await widget.api.deleteVehicle(v.id);
@@ -309,6 +346,8 @@ class _VehicleTabState extends State<VehicleTab> {
                           delay: Duration(milliseconds: 40 * e.key),
                           child: VehicleCard(
                             vehicle: e.value,
+                            selected: e.value.id == _selectedId,
+                            onSelect: () => SelectedVehicleStore.instance.select(e.value.id),
                             onTap: () => Navigator.push(
                               context,
                               fadeSlidePageRoute(
@@ -330,17 +369,12 @@ class _VehicleTabState extends State<VehicleTab> {
                       child: Column(
                         children: [
                           const Text(
-                            'Empty bay',
+                            'No cars',
                             style: TextStyle(
                               fontSize: 20,
                               fontWeight: FontWeight.w600,
                               color: MomentumColors.paper,
                             ),
-                          ),
-                          const SizedBox(height: 8),
-                          const Text(
-                            'Add a car to start a local garage.',
-                            style: TextStyle(color: MomentumColors.muted),
                           ),
                           const SizedBox(height: 16),
                           TextButton(

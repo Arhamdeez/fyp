@@ -87,19 +87,24 @@ double? parseThrottlePct(String line) {
   return null;
 }
 
-/// PIDs 01–20 that this ECU says it supports (`01 00`).
+/// PIDs named by a support bitmap: `01 00` (01–20), `01 20` (21–40),
+/// `01 40` (41–60), or `01 60` (61–80).
+///
+/// Fuel level is PID 2F, so it only appears in the `01 20` block.
 Set<int>? parseSupportedPids(String line) {
   final bytes = _extractHexBytes(line);
   if (bytes.length < 6) return null;
+  const bases = {0x00, 0x20, 0x40, 0x60};
   for (var i = 0; i <= bytes.length - 6; i++) {
-    if (bytes[i] != 0x41 || bytes[i + 1] != 0x00) continue;
+    if (bytes[i] != 0x41 || !bases.contains(bytes[i + 1])) continue;
+    final base = bytes[i + 1];
     final data = bytes.sublist(i + 2, i + 6);
     final supported = <int>{};
-    for (var pid = 1; pid <= 0x20; pid++) {
-      final index = pid - 1;
+    for (var offset = 1; offset <= 0x20; offset++) {
+      final index = offset - 1;
       final byte = data[index ~/ 8];
       final bit = 7 - (index % 8);
-      if ((byte & (1 << bit)) != 0) supported.add(pid);
+      if ((byte & (1 << bit)) != 0) supported.add(base + offset);
     }
     return supported;
   }
@@ -176,6 +181,49 @@ double? parseFuelLevelPct(String line) {
     if (bytes[i] == 0x41 && bytes[i + 1] == 0x2F) {
       return bytes[i + 2] * 100.0 / 255.0;
     }
+  }
+  return null;
+}
+
+/// Honda City tank level from mode 22 DID 7029 (`22 70 29` on the gauge module).
+///
+/// The level is a 16-bit liter value at data bytes 12–13, in hundredths of a
+/// litre. The City's petrol tank is 40 L, so that becomes a percentage.
+double? parseHondaCityFuelPct(List<String> lines) {
+  const tankLiters = 40.0;
+  final payload = <int>[];
+  for (final raw in lines) {
+    var line = raw.trim();
+    if (line.isEmpty) continue;
+    final upper = line.toUpperCase();
+    if (upper == 'OK' ||
+        upper.startsWith('NO DATA') ||
+        upper.startsWith('SEARCHING') ||
+        upper.startsWith('STOPPED') ||
+        upper.startsWith('UNABLE') ||
+        upper.startsWith('CAN ERROR') ||
+        upper.startsWith('?')) {
+      continue;
+    }
+    if (RegExp(r'^[0-9A-F]{1,3}$').hasMatch(upper)) continue;
+    final indexed = RegExp(r'^[0-9A-F]:\s*(.*)$').firstMatch(upper);
+    if (indexed != null) line = indexed.group(1)!;
+    payload.addAll(_extractHexBytes(line));
+  }
+
+  for (var i = 0; i <= payload.length - 17; i++) {
+    if (payload[i] != 0x62 || payload[i + 1] != 0x70 || payload[i + 2] != 0x29) {
+      continue;
+    }
+    final data = payload.sublist(i + 3);
+    if (data.length < 14) continue;
+    final hi = data[12];
+    final lo = data[13];
+    final big = ((hi << 8) | lo) / 100.0;
+    final little = ((lo << 8) | hi) / 100.0;
+    final liters = big <= 70 ? big : (little <= 70 ? little : null);
+    if (liters == null) continue;
+    return (liters / tankLiters * 100).clamp(0.0, 100.0).toDouble();
   }
   return null;
 }

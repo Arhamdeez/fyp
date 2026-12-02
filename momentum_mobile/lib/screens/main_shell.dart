@@ -28,7 +28,14 @@ class _MainShellState extends State<MainShell> {
   int _index = 0;
 
   /// Built on first visit so hidden tabs do not start network, GPS, or Bluetooth work.
+  /// Live is created up front so the OBD adapter can connect when the app opens.
   final List<Widget?> _pages = List<Widget?>.filled(5, null);
+
+  @override
+  void initState() {
+    super.initState();
+    _pages[2] = const ObdTab();
+  }
 
   Widget _page(int i) {
     final cached = _pages[i];

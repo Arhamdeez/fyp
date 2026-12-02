@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_bluetooth_serial/flutter_bluetooth_serial.dart';
-
 /// Classic Bluetooth SPP link to an ELM327 adapter (common for USB-style ELM327 clones).
 class ElmConnection {
   BluetoothConnection? _connection;
@@ -56,20 +55,24 @@ class ElmConnection {
     }
   }
 
-  Future<void> connect(String address) async {
+  Future<void> connect(
+    String address, {
+    int attempts = 3,
+    Duration? attemptTimeout,
+  }) async {
     await disconnect(notifyListeners: false);
     Object? lastError;
-    for (var attempt = 1; attempt <= 3; attempt++) {
+    for (var attempt = 1; attempt <= attempts; attempt++) {
       try {
         _connection = await BluetoothConnection.toAddress(address).timeout(
-          Duration(seconds: 18 + (attempt * 6)),
+          attemptTimeout ?? Duration(seconds: 18 + (attempt * 6)),
         );
         lastError = null;
         break;
       } catch (e) {
         lastError = e;
         _connection = null;
-        if (attempt < 3) {
+        if (attempt < attempts) {
           await Future<void>.delayed(Duration(milliseconds: 350 * attempt));
         }
       }

@@ -36,9 +36,12 @@ class DriveReadingsScreen extends StatelessWidget {
         physics: AppRefresh.scrollPhysics,
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
         children: [
-          Text(meta, style: Theme.of(context).textTheme.bodySmall),
-          const SizedBox(height: 8),
-          Text(detail),
+          Row(
+            children: [
+              Expanded(child: Text(meta, style: Theme.of(context).textTheme.bodySmall)),
+              InfoButton(title: headline, message: detail),
+            ],
+          ),
           const SizedBox(height: 22),
           const SectionLabel('What happened'),
           const SizedBox(height: 10),
@@ -50,28 +53,36 @@ class DriveReadingsScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 22),
-          SectionLabel('If you keep this up · ${report.vehicleLabel}'),
-          const SizedBox(height: 8),
-          Text(
-            'Problems owners of this model often mention. This is not a live search.',
-            style: Theme.of(context).textTheme.bodySmall,
+          Row(
+            children: [
+              Expanded(child: SectionLabel('If you keep this up · ${report.vehicleLabel}')),
+              const InfoButton(
+                title: 'Problems',
+                message: 'Common problems for this model. Not a live lookup.',
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           if (report.clear)
             AppPanel(
               accent: MomentumColors.good,
-              child: Text(report.clearLine),
+              child: Row(
+                children: [
+                  const Expanded(child: Text('None')),
+                  InfoButton(title: report.vehicleLabel, message: report.clearLine),
+                ],
+              ),
             )
           else
             for (final item in report.items) ...[
               AppPanel(
                 accent: MomentumColors.warn,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                child: Row(
                   children: [
-                    Text(item.title, style: Theme.of(context).textTheme.titleMedium),
-                    const SizedBox(height: 6),
-                    Text(item.plain),
+                    Expanded(
+                      child: Text(item.title, style: Theme.of(context).textTheme.titleMedium),
+                    ),
+                    InfoButton(title: item.title, message: item.plain),
                   ],
                 ),
               ),

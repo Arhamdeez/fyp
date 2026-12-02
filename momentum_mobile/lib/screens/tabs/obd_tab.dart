@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_bluetooth_serial/flutter_bluetooth_serial.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../live/location_store.dart';
 import '../../live/obd_live_store.dart';
@@ -15,6 +16,7 @@ import '../../obd/obd_pid_parse.dart';
 import '../../telemetry/ride_demo.dart';
 import '../../telemetry/ride_db.dart';
 import '../../telemetry/ride_session.dart';
+import '../../telemetry/selected_vehicle_store.dart';
 import '../../theme/momentum_theme.dart';
 import '../../ui/app_chrome.dart';
 import '../drive_cluster_screen.dart';
@@ -30,11 +32,15 @@ class ObdTab extends StatefulWidget {
   State<ObdTab> createState() => _ObdTabState();
 }
 
-class _ObdTabState extends State<ObdTab> {
+class _ObdTabState extends State<ObdTab> with WidgetsBindingObserver {
+  static const _kLastAdapter = 'obd_last_address';
+
   final ElmConnection _elm = ElmConnection();
   StreamSubscription<String>? _lineSub;
   Timer? _pollTimer;
+  Timer? _autoRetry;
   bool _polling = false;
+  bool _userStopped = false;
 
   List<BluetoothDevice> _bonded = const [];
   BluetoothDevice? _selected;
@@ -58,6 +64,10 @@ class _ObdTabState extends State<ObdTab> {
   bool? _checkEngineOn;
   int? _storedCodeCount;
   bool _supportRequested = false;
+  int _standardFuelMisses = 0;
+  int _hondaFuelTries = 0;
+  String? _hondaFuelHeader;
+  List<String>? _capture;
   int _slowCursor = 0;
   bool _harshBraking = false;
   int? _lastSpeedForBrake;
@@ -80,6 +90,8 @@ class _ObdTabState extends State<ObdTab> {
   double? _motionPrevThrottle;
 
   Timer? _rideStallWatcher;
+  Timer? _dropHold;
+  RideSession? _heldSession;
 
   static const Duration _rideSilenceEndsTrip = Duration(seconds: 95);
   static const Duration _minimumRecordedBeforeSilenceEnd = Duration(seconds: 42);
@@ -146,10 +158,8 @@ class _ObdTabState extends State<ObdTab> {
       endedAt: DateTime.now(),
       adapterLabel: _rideAdapterLabel,
     );
-    final keep = rec.sampleCount >= 3 ||
-        rec.duration.inSeconds >= 8 ||
-        rec.maxSpeedKph > 5 ||
-        rec.maxRpm > 500;
+    final moved = rec.maxSpeedKph >= 5;
+    final keep = (moved && rec.duration.inSeconds >= 30) || rec.duration.inSeconds >= 180;
 
     if (!keep) {
       _awaitingTelemetryResume = false;
@@ -157,7 +167,7 @@ class _ObdTabState extends State<ObdTab> {
       return;
     }
     try {
-      await RideDb.instance.insertRide(rec);
+      await RideDb.instance.insertRide(await attachSelectedCar(rec));
       unawaited(
         CommuteTracker.instance.endLeg().then(
           (_) => CorridorStore.instance.refresh(silent: true),
@@ -177,8 +187,7 @@ class _ObdTabState extends State<ObdTab> {
     if (endedByStaleTelemetry && mounted) {
       setState(
         () => _status =
-            'Trip saved — telemetry paused (usually ignition OFF or ECU sleep). Wake the car / restart engine '
-            'to begin a new trip while staying connected.',
+            'Trip saved. Start the engine to record another.',
       );
     }
 
@@ -236,6 +245,30 @@ class _ObdTabState extends State<ObdTab> {
     _motionPrevThrottle = th ?? _motionPrevThrottle;
   }
 
+  void _holdSessionAcrossDrop() {
+    final session = _rideSession;
+    if (session == null) return;
+    _rideSession = null;
+    _heldSession = session;
+    _dropHold?.cancel();
+    _dropHold = Timer(const Duration(minutes: 3), () {
+      final held = _heldSession;
+      _heldSession = null;
+      if (held == null) return;
+      _rideSession = held;
+      unawaited(_finishRidePersist());
+    });
+  }
+
+  RideSession _sessionForConnect() {
+    final held = _heldSession;
+    if (held == null) return RideSession();
+    _dropHold?.cancel();
+    _dropHold = null;
+    _heldSession = null;
+    return held;
+  }
+
   bool _looksLikeTelemetryResumedAfterStale() {
     final frozen = _freezeAtSilentTripEnd;
     if (frozen == null) return false;
@@ -255,7 +288,7 @@ class _ObdTabState extends State<ObdTab> {
     if (mounted) {
       setState(
         () => _status =
-            'Recording new trip — telemetry is updating again. Drive safely.',
+            'Recording.',
       );
     }
   }
@@ -295,7 +328,7 @@ class _ObdTabState extends State<ObdTab> {
   Future<void> _saveDemoRide(String mode) async {
     final rec = mode == 'harsh' ? RideDemo.stressful() : RideDemo.smooth();
     try {
-      await RideDb.instance.insertRide(rec);
+      await RideDb.instance.insertRide(await attachSelectedCar(rec));
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Demo ride saved — open Last ride to view')),
@@ -319,6 +352,7 @@ class _ObdTabState extends State<ObdTab> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     LocationStore.instance.start();
     // Android 12+ requires BLUETOOTH_CONNECT before BluetoothAdapter.getBondedDevices().
     // Never touch the adapter until runtime permissions are granted (avoids native crash).
@@ -326,6 +360,16 @@ class _ObdTabState extends State<ObdTab> {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => _bootstrapAndroidBt(),
       );
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_maybeAutoConnect());
+    } else if (state == AppLifecycleState.paused) {
+      _autoRetry?.cancel();
+      _autoRetry = null;
     }
   }
 
@@ -339,6 +383,14 @@ class _ObdTabState extends State<ObdTab> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _autoRetry?.cancel();
+    _dropHold?.cancel();
+    if (_heldSession != null && _rideSession == null) {
+      _rideSession = _heldSession;
+      _heldSession = null;
+    }
+    if (_rideSession != null) unawaited(_finishRidePersist());
     _stopRideStallWatcher();
     _stopPollTimer();
     _lineSub?.cancel();
@@ -352,23 +404,66 @@ class _ObdTabState extends State<ObdTab> {
       if (mounted) {
         setState(
           () => _status =
-              'Bluetooth permission missing — allow “Nearby devices” / Bluetooth for Momentum, then tap refresh.',
+              'Bluetooth permission needed.',
         );
       }
       return;
     }
     try {
       final list = await FlutterBluetoothSerial.instance.getBondedDevices();
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_kLastAdapter);
       if (!mounted) return;
       setState(() {
         _bonded = list;
-        _selected = list.isNotEmpty ? list.first : null;
+        _selected = _chooseAdapter(list, saved);
+        if (_selected == null) {
+          _status = 'No paired adapter.';
+        }
       });
+      await _maybeAutoConnect();
     } catch (e) {
       if (mounted) {
         setState(() => _status = 'Could not load paired devices: $e');
       }
     }
+  }
+
+  BluetoothDevice? _chooseAdapter(List<BluetoothDevice> list, String? savedAddress) {
+    if (_selected != null) {
+      final kept = list.where((d) => d.address == _selected!.address);
+      if (kept.isNotEmpty) return kept.first;
+    }
+    if (savedAddress != null) {
+      final saved = list.where((d) => d.address == savedAddress);
+      if (saved.isNotEmpty) return saved.first;
+    }
+    final named = list.where(_looksLikeObd);
+    if (named.isNotEmpty) return named.first;
+    return null;
+  }
+
+  bool _looksLikeObd(BluetoothDevice device) {
+    final name = (device.name ?? '').toLowerCase();
+    return name.contains('obd') ||
+        name.contains('elm') ||
+        name.contains('vlink') ||
+        name.contains('vgate');
+  }
+
+  void _scheduleAuto() {
+    if (_userStopped || !mounted) return;
+    _autoRetry?.cancel();
+    _autoRetry = Timer(const Duration(seconds: 15), () {
+      unawaited(_maybeAutoConnect());
+    });
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _maybeAutoConnect() async {
+    if (!mounted || _userStopped || _busy || _elm.isConnected) return;
+    if (_selected == null) return;
+    await _connect(automatic: true);
   }
 
   Future<bool> _ensureAndroidPermissions() async {
@@ -383,7 +478,7 @@ class _ObdTabState extends State<ObdTab> {
       if (mounted) {
         setState(
           () => _status =
-              'Allow Bluetooth / “Nearby devices” for Momentum (required on Android 12+). Open app settings if you chose “Don’t allow”.',
+              'Allow Bluetooth for Momentum.',
         );
       }
       return false;
@@ -408,6 +503,7 @@ class _ObdTabState extends State<ObdTab> {
 
   void _appendLog(String line) {
     if (!mounted) return;
+    _capture?.add(line);
     var speed = _speedKph;
     var rpm = _rpm;
     var load = _engineLoadPct;
@@ -456,7 +552,9 @@ class _ObdTabState extends State<ObdTab> {
       codes = lamp.count;
     }
     final pids = parseSupportedPids(line);
-    if (pids != null) supported = pids;
+    if (pids != null) {
+      supported = {...?ObdLiveStore.instance.supportedPids, ...pids};
+    }
     final now = DateTime.now();
     if (s != null) {
       final isHarsh = _updateHarshBraking(s, now);
@@ -553,6 +651,61 @@ class _ObdTabState extends State<ObdTab> {
     return compact.length > 90 ? '${compact.substring(0, 87)}...' : compact;
   }
 
+  /// Honda City keeps the tank reading on the gauge module, not PID 2F.
+  Future<void> _tryHondaCityFuel() async {
+    if (_hondaFuelHeader == 'none') return;
+    if (_hondaFuelTries >= 3 && _hondaFuelHeader == null) {
+      _hondaFuelHeader = 'none';
+      return;
+    }
+    final headers = _hondaFuelHeader == null
+        ? const ['760', '7B0', '29']
+        : [_hondaFuelHeader!];
+    for (final header in headers) {
+      final lines = await _hondaExchange(header);
+      if (!mounted || !_elm.isConnected) return;
+      final pct = parseHondaCityFuelPct(lines);
+      if (pct == null) continue;
+      _hondaFuelHeader = header;
+      _fuelLevelPct = pct;
+      ObdLiveStore.instance.updateFromObd(
+        connected: _elm.isConnected,
+        fuelLevelPct: pct,
+      );
+      if (mounted) setState(() {});
+      return;
+    }
+    _hondaFuelTries++;
+  }
+
+  Future<List<String>> _hondaExchange(String header) async {
+    final lines = <String>[];
+    _capture = lines;
+    try {
+      switch (header) {
+        case '760':
+          await _elm.writeCommandAndWait('ATSH760', timeout: const Duration(seconds: 2));
+          await _elm.writeCommandAndWait('ATCRA768', timeout: const Duration(seconds: 2));
+        case '7B0':
+          await _elm.writeCommandAndWait('ATSH7B0', timeout: const Duration(seconds: 2));
+          await _elm.writeCommandAndWait('ATCRA7B8', timeout: const Duration(seconds: 2));
+        case '29':
+          await _elm.writeCommandAndWait('ATSHDA60F1', timeout: const Duration(seconds: 2));
+          await _elm.writeCommandAndWait('ATCRA18DAF160', timeout: const Duration(seconds: 2));
+      }
+      await _elm.writeCommandAndWait('227029', timeout: const Duration(seconds: 3));
+    } catch (_) {
+      // A quiet module just means this header is not the gauge.
+    } finally {
+      _capture = null;
+      try {
+        await _elm.writeCommandAndWait('ATSH7DF', timeout: const Duration(seconds: 2));
+        await _elm.writeCommandAndWait('ATAR', timeout: const Duration(seconds: 2));
+      } catch (_) {}
+    }
+    return lines;
+  }
+
   /// Skips a PID the car already said it does not support.
   Future<void> _ask(String command, [int? pid, Duration? timeout]) async {
     if (!_elm.isConnected) return;
@@ -572,12 +725,28 @@ class _ObdTabState extends State<ObdTab> {
       if (!_supportRequested) {
         _supportRequested = true;
         await _ask('0100', null, const Duration(seconds: 8));
+        // PID 2F (fuel level) lives in the 21–40 block. That block is only
+        // listed when bit 20 of the 0100 reply is set.
+        final first = ObdLiveStore.instance.supportedPids;
+        if (first == null || first.contains(0x20)) {
+          await _ask('0120', null, const Duration(seconds: 4));
+        }
       }
       // Speed, rpm, load, and throttle every pass. One extra sensor rotates in.
       await _ask('010D', 0x0D);
       await _ask('010C', 0x0C);
       await _ask('0104', 0x04);
       await _ask('0111', 0x11);
+      if (_fuelLevelPct == null && _standardFuelMisses < 3) {
+        await _ask('012F', null, const Duration(milliseconds: 900));
+        if (_fuelLevelPct == null) _standardFuelMisses++;
+      } else if (_fuelLevelPct != null && _hondaFuelHeader == null) {
+        await _ask('012F', null, const Duration(milliseconds: 900));
+      }
+      if (_fuelLevelPct == null ||
+          (_hondaFuelHeader != null && _hondaFuelHeader != 'none' && _slowCursor % 5 == 0)) {
+        await _tryHondaCityFuel();
+      }
       const slow = <(String, int?)>[
         ('0105', 0x05),
         ('010F', 0x0F),
@@ -587,7 +756,6 @@ class _ObdTabState extends State<ObdTab> {
         ('010E', 0x0E),
         ('0110', 0x10),
         ('0114', 0x14),
-        ('012F', 0x2F),
         ('ATRV', null),
       ];
       final extra = slow[_slowCursor % slow.length];
@@ -629,13 +797,15 @@ class _ObdTabState extends State<ObdTab> {
     }
   }
 
-  Future<void> _connect() async {
+  Future<void> _connect({bool automatic = false}) async {
     if (!Platform.isAndroid) return;
+    _autoRetry?.cancel();
+    _autoRetry = null;
     final dev = _selected;
     if (dev == null || dev.address.isEmpty) {
       setState(
         () => _status =
-            'Pick a paired OBD adapter (pair it in Android Bluetooth settings first).',
+            'Select an adapter.',
       );
       return;
     }
@@ -650,7 +820,18 @@ class _ObdTabState extends State<ObdTab> {
         return;
       }
       await Future<void>.delayed(const Duration(milliseconds: 200));
-      await _ensureBluetoothOn();
+      if (automatic) {
+        final enabled = await FlutterBluetoothSerial.instance.isEnabled ?? false;
+        if (!enabled) {
+          if (mounted) {
+            setState(() => _status = 'Bluetooth is off.');
+          }
+          _scheduleAuto();
+          return;
+        }
+      } else {
+        await _ensureBluetoothOn();
+      }
 
       await _lineSub?.cancel();
       _stopPollTimer();
@@ -661,7 +842,7 @@ class _ObdTabState extends State<ObdTab> {
         _stopPollTimer();
         _awaitingTelemetryResume = false;
         _freezeAtSilentTripEnd = null;
-        unawaited(_finishRidePersist());
+        _holdSessionAcrossDrop();
         _rideAdapterLabel = null;
         ObdLiveStore.instance.updateFromObd(
           connected: false,
@@ -669,26 +850,37 @@ class _ObdTabState extends State<ObdTab> {
           rpm: null,
         );
         setState(() {
-          _status =
-              'Bluetooth link closed (dongle disconnected). Often: ignition OFF, adapter sleep, or out of range. Turn ignition ON and tap Connect again.';
+          _status = _userStopped
+              ? 'Bluetooth link closed.'
+              : 'Adapter dropped.';
         });
+        if (!_userStopped) _scheduleAuto();
       };
 
-      await _elm.connect(dev.address);
+      await _elm.connect(
+        dev.address,
+        attempts: automatic ? 1 : 3,
+        attemptTimeout: automatic ? const Duration(seconds: 12) : null,
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kLastAdapter, dev.address);
+      _autoRetry?.cancel();
+      _autoRetry = null;
 
       if (!mounted) return;
 
+      final continuing = _heldSession != null;
       _rideAdapterLabel = _adapterShortLabel(dev);
       _freezeAtSilentTripEnd = null;
       _awaitingTelemetryResume = false;
-      _rideSession = RideSession();
+      _rideSession = _sessionForConnect();
       _resetMotionAnchorsForNewTrip();
       _startRideStallWatcher();
-      unawaited(CommuteTracker.instance.beginLeg());
+      if (!continuing) unawaited(CommuteTracker.instance.beginLeg());
 
       _lineSub = _elm.lines.listen(_appendLog);
 
-      setState(() => _status = 'Connected — initializing ELM327…');
+      setState(() => _status = 'Starting…');
       ObdLiveStore.instance.updateFromObd(
         connected: true,
         speed: _speedKph,
@@ -710,9 +902,7 @@ class _ObdTabState extends State<ObdTab> {
       await _elm.writeCommandAndWait('ATSP0');
 
       setState(
-        () => _status =
-            'Live — polling PIDs. Trip recording runs while gauges keep changing; when ignition turns OFF and '
-            'readings go flat for ~95s, your last trip is saved (Bluetooth can stay on).',
+        () => _status = 'Live',
       );
       ObdLiveStore.instance.updateFromObd(
         connected: true,
@@ -730,7 +920,7 @@ class _ObdTabState extends State<ObdTab> {
       _startPollTimer();
     } catch (e) {
       _stopRideStallWatcher();
-      await _finishRidePersist();
+      _holdSessionAcrossDrop();
       _rideAdapterLabel = null;
       _awaitingTelemetryResume = false;
       _freezeAtSilentTripEnd = null;
@@ -741,16 +931,28 @@ class _ObdTabState extends State<ObdTab> {
       );
       if (mounted) {
         setState(() {
-          _status = 'Connect failed: ${_friendlyError(e)}';
+          _status = automatic
+              ? 'Waiting for ${dev.name ?? 'the adapter'}.'
+              : 'Connect failed: ${_friendlyError(e)}';
         });
       }
+      if (!_userStopped) _scheduleAuto();
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _disconnect() async {
+    _userStopped = true;
+    _autoRetry?.cancel();
+    _autoRetry = null;
     _stopRideStallWatcher();
+    _dropHold?.cancel();
+    _dropHold = null;
+    if (_heldSession != null && _rideSession == null) {
+      _rideSession = _heldSession;
+      _heldSession = null;
+    }
     await _finishRidePersist();
     _awaitingTelemetryResume = false;
     _freezeAtSilentTripEnd = null;
@@ -779,6 +981,9 @@ class _ObdTabState extends State<ObdTab> {
         _checkEngineOn = null;
         _storedCodeCount = null;
         _supportRequested = false;
+        _standardFuelMisses = 0;
+        _hondaFuelTries = 0;
+        _hondaFuelHeader = null;
         _harshBraking = false;
         _lastSpeedForBrake = null;
         _lastSpeedAt = null;
@@ -802,10 +1007,7 @@ class _ObdTabState extends State<ObdTab> {
         padding: const EdgeInsets.all(24),
         children: [
           const FadeUp(
-            child: Text(
-              'Live telemetry is Android-only. Use a paired ELM327, or preview a demo ride.',
-              textAlign: TextAlign.center,
-            ),
+            child: Text('Android only.'),
           ),
           const SizedBox(height: 20),
           Wrap(
@@ -986,14 +1188,19 @@ class _ObdTabState extends State<ObdTab> {
                   children: [
                     Expanded(
                       child: FilledButton(
-                        onPressed: _busy || live ? null : _connect,
+                        onPressed: _busy || live
+                            ? null
+                            : () {
+                                _userStopped = false;
+                                unawaited(_connect());
+                              },
                         child: Text(_busy ? 'Linking…' : 'Connect'),
                       ),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: OutlinedButton(
-                        onPressed: live ? _disconnect : null,
+                        onPressed: live || _autoRetry != null ? _disconnect : null,
                         child: const Text('Disconnect'),
                       ),
                     ),
@@ -1001,7 +1208,17 @@ class _ObdTabState extends State<ObdTab> {
                 ),
                 if (_status != null) ...[
                   const SizedBox(height: 12),
-                  Text(_status!, style: Theme.of(context).textTheme.bodySmall),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(_status!, style: Theme.of(context).textTheme.bodySmall),
+                      ),
+                      const InfoButton(
+                        title: 'Adapter',
+                        message: 'It connects when the ignition is on. A trip saves when the gauges stay still for about 95 seconds.',
+                      ),
+                    ],
+                  ),
                 ],
               ],
             ),
@@ -1038,6 +1255,8 @@ class _ObdTabState extends State<ObdTab> {
                 _barRow('Load', _engineLoadPct, 100, '%'),
                 const SizedBox(height: 12),
                 _barRow('Throttle', _throttlePct, 100, '%'),
+                const SizedBox(height: 12),
+                _barRow('Fuel', _fuelLevelPct, 100, '%'),
                 const SizedBox(height: 16),
                 Row(
                   children: [
@@ -1096,37 +1315,31 @@ class _ObdTabState extends State<ObdTab> {
           listenable: ObdLiveStore.instance,
           builder: (context, _) {
             final notices = ObdLiveStore.instance.notices;
-            final alert = notices.isNotEmpty;
+            if (!live || notices.isEmpty) return const SizedBox.shrink();
             return AnimatedContainer(
               duration: const Duration(milliseconds: 280),
               curve: Curves.easeOutCubic,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
               decoration: BoxDecoration(
-                color: alert ? const Color(0xFF3A1612) : MomentumColors.surface,
+                color: const Color(0xFF3A1612),
                 borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: alert ? MomentumColors.bad.withValues(alpha: 0.55) : MomentumColors.hairline,
-                ),
+                border: Border.all(color: MomentumColors.bad.withValues(alpha: 0.55)),
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: LiveDot(live: alert, size: 8),
+                  const Padding(
+                    padding: EdgeInsets.only(top: 4),
+                    child: LiveDot(live: true, size: 8),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      !live
-                          ? 'Connect to hear from the car'
-                          : notices.isEmpty
-                              ? 'All quiet'
-                              : notices.join('\n'),
-                      style: TextStyle(
+                      notices.join('\n'),
+                      style: const TextStyle(
                         fontWeight: FontWeight.w600,
                         height: 1.35,
-                        color: alert ? MomentumColors.bad : MomentumColors.paper,
+                        color: MomentumColors.bad,
                       ),
                     ),
                   ),

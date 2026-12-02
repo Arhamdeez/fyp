@@ -11,12 +11,16 @@ class VehicleCard extends StatelessWidget {
     required this.onTap,
     required this.onShop,
     required this.onDelete,
+    required this.selected,
+    required this.onSelect,
   });
 
   final Vehicle vehicle;
   final VoidCallback onTap;
   final VoidCallback onShop;
   final VoidCallback onDelete;
+  final bool selected;
+  final VoidCallback onSelect;
 
   @override
   Widget build(BuildContext context) {
@@ -70,10 +74,19 @@ class VehicleCard extends StatelessWidget {
             const SizedBox(height: 4),
             Align(
               alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: onShop,
-                icon: const Icon(Icons.storefront_outlined, size: 16),
-                label: const Text('Shop'),
+              child: Row(
+                children: [
+                  TextButton.icon(
+                    onPressed: selected ? null : onSelect,
+                    icon: Icon(selected ? Icons.check : Icons.directions_car_outlined, size: 16),
+                    label: Text(selected ? 'Used for drives' : 'Use for drives'),
+                  ),
+                  TextButton.icon(
+                    onPressed: onShop,
+                    icon: const Icon(Icons.storefront_outlined, size: 16),
+                    label: const Text('Shop'),
+                  ),
+                ],
               ),
             ),
           ],

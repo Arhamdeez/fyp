@@ -36,13 +36,17 @@ class RideDb {
     final path = p.join(dir, 'momentum_rides.db');
     return openDatabase(
       path,
-      version: 2,
+      version: 3,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
       },
       onUpgrade: (db, oldVersion, _) async {
         if (oldVersion < 2) {
           await db.execute('ALTER TABLE rides ADD COLUMN readings_json TEXT');
+        }
+        if (oldVersion < 3) {
+          await db.execute('ALTER TABLE rides ADD COLUMN vehicle_id TEXT');
+          await db.execute('ALTER TABLE rides ADD COLUMN vehicle_name TEXT');
         }
       },
       onCreate: (db, _) async {
@@ -60,7 +64,9 @@ CREATE TABLE rides (
   high_rpm_samples INTEGER NOT NULL,
   avg_engine_load_pct REAL,
   verdict TEXT NOT NULL,
-  readings_json TEXT
+  readings_json TEXT,
+  vehicle_id TEXT,
+  vehicle_name TEXT
 );
 ''');
         await db.execute('''
@@ -92,6 +98,12 @@ CREATE TABLE ride_summary_lines (
     });
     _notifySaved();
     return id;
+  }
+
+  Future<void> deleteRide(int id) async {
+    final db = await database;
+    await db.delete('rides', where: 'id = ?', whereArgs: [id]);
+    _notifySaved();
   }
 
   Future<List<RideRecord>> listRecent({int limit = 12}) async {

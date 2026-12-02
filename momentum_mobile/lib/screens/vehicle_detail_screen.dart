@@ -1,6 +1,11 @@
 import 'package:flutter/material.dart';
 import '../api/momentum_api.dart';
+import '../features/vehicle/data/local_vehicle_store.dart';
 import '../features/vehicle/domain/entities/vehicle.dart';
+import '../telemetry/known_car_issues.dart';
+import '../telemetry/ride_db.dart';
+import '../telemetry/ride_record.dart';
+import '../telemetry/selected_vehicle_store.dart';
 import '../theme/momentum_theme.dart';
 import '../ui/app_chrome.dart';
 import '../ui/momentum_mark.dart';
@@ -21,27 +26,115 @@ class VehicleDetailScreen extends StatefulWidget {
 class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
   bool _loading = true;
   List<dynamic> _samples = [];
-  List<dynamic> _maintenance = [];
+  List<MaintenanceRecord> _records = [];
+  List<RideRecord> _rides = const [];
+  late Vehicle _vehicle;
 
   @override
   void initState() {
     super.initState();
+    _vehicle = widget.vehicle;
+    _records = List<MaintenanceRecord>.from(widget.vehicle.maintenanceHistory);
     _loadData();
   }
 
+  Future<void> _loadSavedRecords() async {
+    final saved = await LocalVehicleStore.instance.getVehicles();
+    final match = saved.where((v) => v.id == widget.vehicle.id);
+    if (!mounted || match.isEmpty) return;
+    setState(() {
+      _vehicle = match.first;
+      _records = List<MaintenanceRecord>.from(match.first.maintenanceHistory);
+    });
+  }
+
+  Future<void> _addRecord() async {
+    final draft = await showDialog<_RecordDraft>(
+      context: context,
+      builder: (ctx) => const _AddRecordDialog(),
+    );
+    if (draft == null || !mounted) return;
+    await _saveRecords([
+      MaintenanceRecord(
+        type: draft.type,
+        date: DateTime.now(),
+        mileage: draft.mileage,
+        notes: draft.notes,
+      ),
+      ..._records,
+    ]);
+  }
+
+  Future<void> _editRecord(int index) async {
+    final current = _records[index];
+    final draft = await showDialog<_RecordDraft>(
+      context: context,
+      builder: (ctx) => _AddRecordDialog(existing: current),
+    );
+    if (draft == null || !mounted) return;
+    final next = [..._records];
+    next[index] = MaintenanceRecord(
+      type: draft.type,
+      date: current.date,
+      mileage: draft.mileage,
+      notes: draft.notes,
+    );
+    await _saveRecords(next);
+  }
+
+  Future<void> _deleteRecord(int index) async {
+    final record = _records[index];
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete record'),
+        content: Text('Remove this ${record.type} record?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final next = [..._records]..removeAt(index);
+    await _saveRecords(next);
+  }
+
+  Future<void> _saveRecords(List<MaintenanceRecord> next) async {
+    final updated = _vehicle.withMaintenance(next);
+    await LocalVehicleStore.instance.saveVehicle(updated);
+    if (!mounted) return;
+    setState(() {
+      _vehicle = updated;
+      _records = next;
+    });
+  }
+
   Future<void> _loadData() async {
+    await _loadSavedRecords();
+    try {
+      final saved = await RideDb.instance.listRecent(limit: 40);
+      await SelectedVehicleStore.instance.ensureLoaded();
+      final selectedHere = SelectedVehicleStore.instance.id == widget.vehicle.id;
+      final mine = saved.where((ride) {
+        final moved = ride.maxSpeedKph >= 5 && ride.duration.inSeconds >= 30;
+        final kept = moved || ride.duration.inSeconds >= 180;
+        if (!kept) return false;
+        if (ride.vehicleId == widget.vehicle.id) return true;
+        if (selectedHere && (ride.vehicleId == null || ride.vehicleId!.isEmpty)) return true;
+        return false;
+      }).toList();
+      if (mounted) setState(() => _rides = mine);
+    } catch (_) {}
     try {
       if (widget.vehicle.id.startsWith('local')) {
-        // Skip remote fetch for local-only vehicles
-        setState(() => _loading = false);
+        if (mounted) setState(() => _loading = false);
         return;
       }
       final samples = await widget.api.vehicleData(widget.vehicle.id);
-      final maintenance = await widget.api.maintenanceRecommendations(widget.vehicle.id);
       if (mounted) {
         setState(() {
           _samples = samples;
-          _maintenance = maintenance;
           _loading = false;
         });
       }
@@ -56,7 +149,7 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final v = widget.vehicle;
+    final v = _vehicle;
 
     return Scaffold(
       appBar: AppBar(
@@ -195,14 +288,36 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
         Expanded(
           child: _buildInfoCard(
             context,
-            'Last Driven',
-            v.lastDrivenAt != null ? _formatTimeAgo(v.lastDrivenAt!) : 'Today',
-            const Text('No issues detected during last trip.'),
+            'Last drive',
+            _rides.isNotEmpty
+                ? _formatTimeAgo(_rides.first.endedAt)
+                : (_vehicle.lastDrivenAt != null ? _formatTimeAgo(_vehicle.lastDrivenAt!) : 'Not saved yet'),
+            _lastDriveBody(),
             Icons.access_time,
           ),
         ),
       ],
     );
+  }
+
+  Widget _lastDriveBody() {
+    if (_rides.isEmpty) {
+      return const Text('None');
+    }
+    final ride = _rides.first;
+    final report = cautionsFor(
+      model: _vehicle.model,
+      year: _vehicle.year,
+      verdict: ride.verdict,
+      harshBrakes: ride.harshBrakingCount,
+      harshAccels: ride.harshAccelCount,
+      maxRpm: ride.maxRpm,
+      maxSpeed: ride.maxSpeedKph,
+      avgThrottle: ride.readings.avgThrottlePct,
+      maxCoolant: ride.readings.maxCoolantC,
+    );
+    final problem = report.clear ? report.clearLine : report.items.first.title;
+    return Text('${ride.plainTitle}\n$problem');
   }
 
   Widget _buildInfoCard(BuildContext context, String title, String subtitle, Widget content, IconData icon) {
@@ -245,59 +360,48 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('Maintenance History', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
-              TextButton(onPressed: () {}, child: const Text('Add Record')),
+              Text(
+                'Service records',
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+              ),
+              TextButton(onPressed: _addRecord, child: const Text('Add record')),
             ],
           ),
         ),
         const SizedBox(height: 8),
-        if (_maintenance.isEmpty)
-          _buildMaintenanceItem(context, 'Oil Change', 'Last: 3,000 km ago', 'Next: in 2,000 km', Icons.oil_barrel, Colors.orange)
+        if (_records.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+            child: Text(
+              'None',
+              style: TextStyle(color: MomentumColors.muted),
+            ),
+          )
         else
-          ..._maintenance.map((m) => _buildMaintenanceItem(
-                context,
-                m['title'] ?? 'Service',
-                m['description'] ?? '',
-                m['severity'] ?? 'Upcoming',
-                Icons.build,
-                Colors.blue,
-              )),
-        _buildMaintenanceItem(context, 'Tuning', 'Last: 6 months ago', 'Healthy', Icons.settings_suggest, Colors.green),
+          for (var i = 0; i < _records.length; i++)
+            _RecordCard(
+              record: _records[i],
+              onEdit: () => _editRecord(i),
+              onDelete: () => _deleteRecord(i),
+            ),
       ],
     );
   }
 
-  Widget _buildMaintenanceItem(BuildContext context, String title, String subtitle, String status, IconData icon, Color color) {
-    final scheme = Theme.of(context).colorScheme;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      elevation: 0,
-      color: scheme.surfaceContainerLowest,
-      child: ListTile(
-        leading: Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.12),
-            shape: BoxShape.circle,
-          ),
-          child: Icon(icon, color: color, size: 24),
-        ),
-        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text(subtitle),
-        trailing: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.12),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Text(
-            status,
-            style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.bold),
-          ),
-        ),
-      ),
+  String _problemFor(RideRecord ride) {
+    final report = cautionsFor(
+      model: _vehicle.model,
+      year: _vehicle.year,
+      verdict: ride.verdict,
+      harshBrakes: ride.harshBrakingCount,
+      harshAccels: ride.harshAccelCount,
+      maxRpm: ride.maxRpm,
+      maxSpeed: ride.maxSpeedKph,
+      avgThrottle: ride.readings.avgThrottlePct,
+      maxCoolant: ride.readings.maxCoolantC,
     );
+    if (report.clear) return report.clearLine;
+    return report.items.map((item) => item.title).join(' · ');
   }
 
   Widget _buildDrivingHistory(BuildContext context) {
@@ -305,10 +409,37 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Recent Trip Samples', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+        Text('How you drove', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
         const SizedBox(height: 12),
-        if (_samples.isEmpty)
-          const Center(child: Padding(padding: EdgeInsets.all(20), child: Text('No driving data available yet.')))
+        if (_rides.isEmpty && _samples.isEmpty)
+          const Center(child: Padding(padding: EdgeInsets.all(20), child: Text('None')))
+        else if (_rides.isNotEmpty)
+          for (final ride in _rides.take(6))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: AppPanel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(ride.plainTitle, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        ),
+                        InfoButton(title: ride.plainTitle, message: ride.plainDetail),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text('${_vehicle.year} ${_vehicle.model}', style: Theme.of(context).textTheme.bodySmall),
+                    const SizedBox(height: 6),
+                    Text(
+                      _problemFor(ride),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+            )
         else
           Container(
             height: 200,
@@ -412,5 +543,163 @@ class _VehicleDetailScreenState extends State<VehicleDetailScreen> {
     if (diff.inHours > 0) return '${diff.inHours}h ago';
     if (diff.inMinutes > 0) return '${diff.inMinutes}m ago';
     return 'Just now';
+  }
+}
+
+class _RecordDraft {
+  const _RecordDraft({required this.type, required this.mileage, required this.notes});
+
+  final String type;
+  final double mileage;
+  final String notes;
+}
+
+class _RecordCard extends StatelessWidget {
+  const _RecordCard({
+    required this.record,
+    required this.onEdit,
+    required this.onDelete,
+  });
+
+  final MaintenanceRecord record;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final d = record.date;
+    final date = '${d.day}/${d.month}/${d.year}';
+    final km = record.mileage <= 0 ? 'Mileage not set' : '${_grouped(record.mileage.round())} km';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: AppPanel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(record.type, style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text('$date  ·  $km', style: Theme.of(context).textTheme.bodySmall),
+            if (record.notes.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(record.notes),
+            ],
+            const SizedBox(height: 4),
+            Row(
+              children: [
+                TextButton(onPressed: onEdit, child: const Text('Edit')),
+                TextButton(onPressed: onDelete, child: const Text('Delete')),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+String _grouped(int n) {
+  final text = n.toString();
+  final out = StringBuffer();
+  for (var i = 0; i < text.length; i++) {
+    if (i > 0 && (text.length - i) % 3 == 0) out.write(',');
+    out.write(text[i]);
+  }
+  return out.toString();
+}
+
+class _AddRecordDialog extends StatefulWidget {
+  const _AddRecordDialog({this.existing});
+
+  final MaintenanceRecord? existing;
+
+  @override
+  State<_AddRecordDialog> createState() => _AddRecordDialogState();
+}
+
+class _AddRecordDialogState extends State<_AddRecordDialog> {
+  static const _kinds = ['Oil change', 'Tires', 'Brakes', 'Tuning', 'Battery', 'Other'];
+
+  late final TextEditingController _mileage;
+  late final TextEditingController _notes;
+  late String _type;
+
+  @override
+  void initState() {
+    super.initState();
+    final existing = widget.existing;
+    final savedType = existing?.type.trim() ?? '';
+    _type = savedType.isEmpty ? 'Oil change' : savedType;
+    _mileage = TextEditingController(
+      text: existing == null || existing.mileage <= 0 ? '' : existing.mileage.round().toString(),
+    );
+    _notes = TextEditingController(text: existing?.notes ?? '');
+  }
+
+  @override
+  void dispose() {
+    _mileage.dispose();
+    _notes.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.existing == null ? 'Add record' : 'Edit record'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            InputDecorator(
+              decoration: const InputDecoration(labelText: 'Service'),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  isExpanded: true,
+                  value: _type,
+                  items: [
+                    for (final kind in [
+                      ..._kinds,
+                      if (!_kinds.contains(_type)) _type,
+                    ])
+                      DropdownMenuItem(value: kind, child: Text(kind)),
+                  ],
+                  onChanged: (value) {
+                    if (value == null) return;
+                    setState(() => _type = value);
+                  },
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _mileage,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Mileage (km)'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _notes,
+              decoration: const InputDecoration(labelText: 'Notes'),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () {
+            Navigator.pop(
+              context,
+              _RecordDraft(
+                type: _type,
+                mileage: double.tryParse(_mileage.text.trim()) ?? 0,
+                notes: _notes.text.trim(),
+              ),
+            );
+          },
+          child: const Text('Save'),
+        ),
+      ],
+    );
   }
 }

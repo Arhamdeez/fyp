@@ -165,7 +165,7 @@ class RoutesStore extends ChangeNotifier {
       await Future.delayed(const Duration(milliseconds: 700));
 
       routes = fetched;
-      selectedRoute = fetched.isNotEmpty ? fetched.last : null; // recommended
+      selectedRoute = _preferred(fetched);
       phase = LoadingPhase.done;
 
       // Auto-save to recent
@@ -274,7 +274,7 @@ class RoutesStore extends ChangeNotifier {
       destLng: destLng,
       originLabel: route.originName,
       destLabel: route.destName,
-      mapsVariant: route.type,
+      path: route.path,
     );
 
     final weatherLine = route.weather.isAvailable
@@ -353,6 +353,18 @@ class RoutesStore extends ChangeNotifier {
     phase = LoadingPhase.idle;
     error = null;
     notifyListeners();
+  }
+
+  static RouteOption? _preferred(List<RouteOption> routes) {
+    if (routes.isEmpty) return null;
+    return routes.reduce((a, b) {
+      if (a.smartScore != b.smartScore) {
+        return a.smartScore > b.smartScore ? a : b;
+      }
+      if (a.type == RouteType.fastest) return a;
+      if (b.type == RouteType.fastest) return b;
+      return a;
+    });
   }
 
   static String _humanizeError(Object e) {

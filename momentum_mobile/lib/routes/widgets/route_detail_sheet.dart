@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../screens/route_weather_screen.dart';
+import '../../ui/app_chrome.dart';
 import '../models/detected_route.dart';
 import '../models/route_model.dart';
 import '../route_type_colors.dart';
@@ -45,7 +46,7 @@ class RouteDetailSheet extends StatelessWidget {
       destLng: store.destLng,
       originLabel: route.originName,
       destLabel: route.destName,
-      mapsVariant: route.type,
+      path: route.path,
     );
     if (!context.mounted) return;
     if (!ok) {
@@ -220,16 +221,6 @@ class RouteDetailSheet extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           WeatherChip(weather: route.weather),
-                          Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Text(
-                              'Pass GOOGLE_WEATHER_KEY or WEATHER_API_KEY (--dart-define).',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
                         ],
                       ),
               ),
@@ -248,17 +239,12 @@ class RouteDetailSheet extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    VehicleBadge(rec: route.vehicleRec, large: true),
-                    const SizedBox(height: 8),
-                    Text(
-                      route.vehicleRec.isPlaceholder
-                          ? 'Demo suggestion — same for every route for now.'
-                          : route.vehicleRec.reason,
-                      style: TextStyle(
-                        fontSize: 13,
-                        height: 1.35,
-                        color: scheme.onSurface,
-                      ),
+                    Row(
+                      children: [
+                        Expanded(child: VehicleBadge(rec: route.vehicleRec, large: true)),
+                        if (!route.vehicleRec.isPlaceholder && route.vehicleRec.reason.trim().isNotEmpty)
+                          InfoButton(title: 'Vehicle', message: route.vehicleRec.reason),
+                      ],
                     ),
                     if (!route.vehicleRec.isPlaceholder) ...[
                       const SizedBox(height: 10),
@@ -354,9 +340,9 @@ class RouteDetailSheet extends StatelessWidget {
                       child: FilledButton.icon(
                         onPressed: () => _openInMaps(context),
                         icon: const Icon(Icons.map_rounded),
-                        label: const Text(
-                          'Open in Maps',
-                          style: TextStyle(fontWeight: FontWeight.w700),
+                        label: Text(
+                          'Open ${route.title} in Maps',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                         style: FilledButton.styleFrom(
                           backgroundColor: accent,

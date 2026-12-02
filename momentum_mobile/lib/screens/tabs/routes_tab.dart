@@ -272,7 +272,7 @@ class _RouteResultsState extends State<_RouteResults>
       child: RouteCard(
         key: ValueKey(route.type),
         route: route,
-        isSelected: widget.selectedRoute?.type == route.type,
+        isSelected: identical(widget.selectedRoute, route),
         onTap: () => widget.onTap(route),
       ),
     );

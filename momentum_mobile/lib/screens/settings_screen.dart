@@ -68,17 +68,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 36),
         children: [
           FadeUp(
-            child: Text(
-              'The phone, the scanner, and the computer.',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: MomentumColors.muted,
-                  ),
+            child: const Row(
+              children: [
+                SectionLabel('Server'),
+                InfoButton(
+                  title: 'Server',
+                  message: 'Use the same Wi-Fi as the computer. The scanner does not use this.',
+                ),
+              ],
             ),
-          ),
-          const SizedBox(height: 22),
-          const FadeUp(
-            delay: Duration(milliseconds: 40),
-            child: SectionLabel('Server'),
           ),
           const SizedBox(height: 10),
           FadeUp(
@@ -87,11 +85,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'Same Wi-Fi as the computer. The scanner does not use this.',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 14),
                   TextField(
                     controller: _server,
                     keyboardType: TextInputType.url,
@@ -140,7 +133,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: const _NeedRow(
                 icon: Icons.bluetooth,
                 title: 'Bluetooth',
-                detail: 'Pair the scanner, then connect it on Live.',
+                info: 'Pair the scanner, then connect it on Live.',
               ),
             ),
           ),
@@ -152,7 +145,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: const _NeedRow(
                 icon: Icons.location_on_outlined,
                 title: 'Location',
-                detail: 'Used for routes and the weather along them.',
+                info: 'Used for routes and the weather along them.',
               ),
             ),
           ),
@@ -166,12 +159,12 @@ class _NeedRow extends StatelessWidget {
   const _NeedRow({
     required this.icon,
     required this.title,
-    required this.detail,
+    required this.info,
   });
 
   final IconData icon;
   final String title;
-  final String detail;
+  final String info;
 
   @override
   Widget build(BuildContext context) {
@@ -190,15 +183,9 @@ class _NeedRow extends StatelessWidget {
         ),
         const SizedBox(width: 14),
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(title, style: Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height: 2),
-              Text(detail, style: Theme.of(context).textTheme.bodySmall),
-            ],
-          ),
+          child: Text(title, style: Theme.of(context).textTheme.titleMedium),
         ),
+        InfoButton(title: title, message: info),
         const Icon(Icons.chevron_right, color: MomentumColors.muted),
       ],
     );

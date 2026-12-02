@@ -149,6 +149,13 @@ class VehicleRecommendation {
 // RouteOption
 // ─────────────────────────────────────────────────────────────────────────────
 
+class MapPoint {
+  const MapPoint(this.lat, this.lng);
+
+  final double lat;
+  final double lng;
+}
+
 class RouteOption {
   const RouteOption({
     required this.type,
@@ -165,6 +172,7 @@ class RouteOption {
     required this.drivingTip,
     required this.originName,
     required this.destName,
+    this.path = const [],
   });
 
   final RouteType type;
@@ -181,6 +189,10 @@ class RouteOption {
   final String drivingTip;
   final String originName;
   final String destName;
+
+  /// Driving geometry from the road router, origin first and destination last.
+  /// Empty when only a straight-line estimate is available.
+  final List<MapPoint> path;
 
   String get etaLabel {
     if (etaMinutes < 60) return '$etaMinutes min';
